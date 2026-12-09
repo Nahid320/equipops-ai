@@ -6,7 +6,7 @@ EquipOps AI is a single, integrated engineering project for managing constructio
 
 **Product outcome:** A fleet operator can register equipment, manage availability and reservations, import and analyze operational data, consult technical documents with traceable citations, use AI tools for authorized tasks, and view the results in one application. The final system will share a common data model across the command line, web UI, API, and AI tools.
 
-The current release contains the **working Step 1 operations core**, not the complete AI platform. Future capabilities below are a defined implementation plan, not claims of existing functionality.
+The current release includes the **working equipment operations core (Step 1)** and a **read-only, tool-connected LLM assistant (Step 2)**. The remaining milestones are an implementation plan, not claims of existing functionality.
 
 ## Architecture and integration principles
 
@@ -77,15 +77,37 @@ The initial domain module is usable immediately, without external packages or an
 
 This is a single-user local prototype. It does not yet provide concurrent reservations, invoices, payments, tax rules, role permissions, an accounting ledger, or equipment-specific safety approvals. Marking an asset for maintenance does not automatically cancel earlier reservations; existing reservations must be reviewed by an operator. Closing a booking does not erase historical reservation occupancy. Reports show **gross scheduled booking value**, not verified cash receipts, accounting revenue, or net profit.
 
+**Step 2: LLM-Assisted Equipment Operations**
+
+Step 2 adds a natural-language interface to the exact same local fleet data used by Step 1. `src/equipops_assistant.py` uses the OpenAI Responses API and validated, read-only Python tools to access the authoritative equipment operations. No demonstration numbers are hardcoded into the AI module.
+
+The assistant can:
+
+- **Inspect inventory:** List equipment with daily rates and optional category or maintenance-status filters.
+- **Check rental availability:** Ask which machines are available for inclusive dates, using Step 1's booking-conflict and maintenance rules.
+- **Inspect bookings:** View rental dates, equipment IDs, and gross scheduled values, without exposing customer names in tool results.
+- **Summarize fleet activity:** Report asset counts, reservations, and scheduled booking totals in the store's currency.
+- **Prepare rental quotes:** Calculate actual daily rates, rental days, and proposed booking totals, validating availability first. A quote does **not** create a reservation.
+- **Answer general questions:** Respond to conceptual equipment or rental questions without forcing an unnecessary domain tool call. Factual claims about the local fleet must use the domain tools.
+
+The application returns machine-readable JSON containing the model's answer, each executed tool name and its arguments/results, model-request count, and API-reported token usage where available. Tool calls are sequential and capped at four by default; provider-side response storage is disabled (`store=False`). The application replays tool results to the model for each question but does **not** preserve conversations across separate commands.
+
+**Safety and trust boundaries:** The model cannot alter rental bookings, maintenance statuses, inventory records, or files. Strict function schemas are accompanied by local argument checks and explicit tool routing. Bad date ranges and unavailable assets are rejected by the existing domain logic, not by the model's judgment. The assistant's prose can still be wrong, even when tools provide correct calculations; inspect `tool_calls` when accuracy matters. User prompts, equipment names, and returned tool data are sent to the model provider. Booking customer names are deliberately omitted from the tool output. Do not paste sensitive material into questions without appropriate approval.
+
 ### Project structure
 
 ```text
 equipops-ai/
 ├── README.md
+├── requirements.txt
+├── .env                    # Local API key (not committed)
+├── .gitignore
 ├── src/
-│   └── equipops_core.py
+│   ├── equipops_core.py
+│   └── equipops_assistant.py
 ├── tests/
-│   └── test_equipops_core.py
+│   ├── test_equipops_core.py
+│   └── test_equipops_assistant.py
 └── data/                    # Created by the CLI, not a source file
     └── equipops.json        # Local business and customer data
 ```
@@ -94,9 +116,9 @@ Local state files may contain customer names and should not be committed to a pu
 
 ## Requirements
 
-- Python 3.11 or later (Step 1 uses only the Python standard library).
+- Python 3.11 or later. Step 1 uses only the Python standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`, declared in `requirements.txt`.
 - Windows PowerShell, macOS terminal, or Linux shell.
-- No API keys or third-party packages are required for Step 1.
+- Step 1 requires no API key. Step 2 requires an OpenAI API key, access to a model supporting Responses function calling, and the dependencies in `requirements.txt`. API calls may incur charges.
 
 Commands below run from the `equipops-ai` project root, with `src` and `tests` created as shown. The `data/` directory is generated automatically.
 
@@ -145,6 +167,75 @@ The final command assumes the fictional demo initialization created bookings `R-
 
 By default the store is `data/equipops.json`. Use `--data path/to/file.json` **before** the command to choose an alternate file, which is useful for separate experiments.
 
+## Run the LLM-assisted equipment operations
+
+The assistant uses the **same** `data/equipops.json` file created by Step 1. Before running it, initialize the sample fleet if it has not already been created:
+
+```powershell
+python src/equipops_core.py init --demo
+```
+
+Do not run initialization again if `data/equipops.json` already exists; Step 1 deliberately refuses to overwrite existing data.
+
+Install the project dependencies inside the active virtual environment:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+Create a local `.env` file in the **project root** (`equipops-ai/.env`) containing:
+
+```dotenv
+OPENAI_API_KEY=your_actual_api_key
+# Optional: OPENAI_MODEL=gpt-5.4-mini
+```
+
+The assistant loads this file automatically using `python-dotenv`, including when launched from a different working directory. There is no need to enter the API key in PowerShell. Existing environment variables take precedence. **Never commit `.env` or reveal a real API key.** The supplied `.gitignore` excludes `.env`, the local equipment data and other generated secrets.
+
+The default model is `gpt-5.4-mini`, which supports Responses tool calling at the time of this release. It is configurable with `--model` or `OPENAI_MODEL` in `.env`; availability and billing depend on your account. The API key is billed independently of any ChatGPT subscription.
+
+Ask about the real fleet:
+
+```powershell
+python src/equipops_assistant.py "How many machines are in the fleet, and what is the total scheduled gross booking value?"
+python src/equipops_assistant.py "List the available excavators and their daily rates."
+```
+
+Check availability for a specific future date range and calculate a quote:
+
+```powershell
+python src/equipops_assistant.py "Which machines are available from 2027-02-10 through 2027-02-12?"
+python src/equipops_assistant.py "Give me a rental quote for WL-201 from 2027-02-10 through 2027-02-12."
+```
+
+The quote reflects the current equipment rate and the Step 1 availability rules. For example, a three-day quote at a daily rate of CAD 325.00 would be **CAD 975.00**, assuming no conflicting reservation or maintenance status. The answer is not a booking confirmation. To reserve equipment after reviewing a quote, use the explicit Step 1 `book` command.
+
+For a different data store, use `--data`:
+
+```powershell
+python src/equipops_assistant.py --data data/equipops.json "Show the current bookings without customer names."
+```
+
+A typical response has the following **shape** (illustrative, not a measured API run):
+
+```json
+{
+  "answer": "The fleet contains three machines.",
+  "model": "gpt-5.4-mini",
+  "data_store": "data/equipops.json",
+  "tool_calls": [{"name": "fleet_summary", "arguments": {}, "result": {"asset_count": 3}}],
+  "model_requests": 2,
+  "usage": {"input_tokens": 250, "output_tokens": 70},
+  "read_only": true
+}
+```
+
+Actual output contains additional tool-result fields, and usage depends on the API response. No token counts, prices, or retrieval behavior should be inferred from this illustrative output. Tool execution is limited to one call per model response and a maximum of four calls per question (configurable using `--max-tool-calls`, 1–8).
+
+**Technology and data boundary:** Step 2 is a direct Responses API integration. It does not yet implement document RAG, a database, autonomous booking actions, a web frontend, access control, or persistent chat memory. Subsequent milestones build those capabilities on the same equipment domain rather than creating a separate demo project.
+
+Official API references: [Responses API](https://developers.openai.com/api/reference/responses/overview) and [function calling](https://developers.openai.com/api/docs/guides/function-calling).
+
 ## Domain interfaces
 
 Other project components will import these stable application functions from `equipops_core.py`:
@@ -184,4 +275,4 @@ Run the entire repository test suite from the project root:
 python -m unittest discover -s tests -v
 ```
 
-Tests run with isolated temporary data stores and do not need an API key or make network requests. Future milestones will extend this same consolidated command with integration checks.
+Tests use isolated temporary data stores and mocked API responses. They do not require an API key, the OpenAI SDK, or network access. Step 2 tests exercise real Step 1 business functions, tool routing, call-budget enforcement, data minimization, and JSON output. Subsequent milestones extend the same consolidated command.
