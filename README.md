@@ -6,7 +6,7 @@ EquipOps AI is a single, integrated engineering project for managing constructio
 
 **Product outcome:** A fleet operator can register equipment, manage availability and reservations, import and analyze operational data, consult technical documents with traceable citations, use AI tools for authorized tasks, and view the results in one application. The final system will share a common data model across the command line, web UI, API, and AI tools.
 
-The current release includes the **working equipment operations core (Step 1)**, a **read-only, tool-connected LLM assistant (Step 2)**, **technical-document ingestion linked to existing equipment IDs (Step 3)**, and **persistent lexical, semantic, and hybrid document retrieval with source references (Step 4)**. The remaining milestones are an implementation plan, not claims of existing functionality.
+The current release includes the **working equipment operations core (Step 1)**, a **read-only, tool-connected LLM assistant (Step 2)**, **technical-document ingestion linked to existing equipment IDs (Step 3)**, , **persistent lexical, semantic, and hybrid document retrieval (Step 4)**, and **grounded technical-manual Q&A with checked source quotations (Step 5)**. The remaining milestones are an implementation plan, not claims of existing functionality.
 
 ## Architecture and integration principles
 
@@ -108,7 +108,7 @@ Core capabilities:
 - **Operate the catalog:** List documents, filter by equipment ID, inspect text excerpts, view summary statistics, and remove a document and its stored text.
 - **Fail safely on problematic inputs:** Rejects unreadable files, corrupt or unsupported formats, insufficient text, invalid asset IDs, oversized files, excessive PDF pages, encrypted PDFs, and oversized compressed DOCX archives. Batch ingestion reports per-file errors rather than discarding successful imports.
 
-**Extraction limitations:** This stage processes text that can be extracted directly; scanned or image-only PDF pages require a later OCR workflow. Source text may be incomplete or reordered in complex PDF layouts, Word headers/footers and nested objects are not comprehensively extracted, and no maintenance instruction is independently validated. Ingested text is untrusted. Step 4 can send the extracted text to OpenAI when embedding is enabled; offline lexical search keeps it local. Step 5 introduces document-grounded assistant answers and citation verification. The Step 2 assistant **cannot yet answer questions from ingested manuals**. This separation prevents implying nonexistent RAG functionality.
+**Extraction limitations:** This stage processes text that can be extracted directly; scanned or image-only PDF pages require a later OCR workflow. Source text may be incomplete or reordered in complex PDF layouts, Word headers/footers and nested objects are not comprehensively extracted, and no maintenance instruction is independently validated. Ingested text is untrusted. Step 4 can send the extracted text to OpenAI when embedding is enabled; offline lexical search keeps it local. Step 5 adds a separate grounded RAG CLI/API over the same Step 3 and Step 4 data. The Step 2 fleet assistant remains a separate read-only interface until unified agent orchestration in Step 10.
 
 **Step 4: Persistent Semantic and Hybrid Document Search**
 
@@ -124,7 +124,22 @@ Capabilities:
 - **Index integrity and freshness:** The Step 3 catalog fingerprint detects new, revised, removed, and relinked documents. Search refuses to use a stale index. Embeddings are generated before SQLite writes, and synchronization commits changes within a transaction to preserve previously indexed content on provider failures.
 - **Offline path:** `index --lexical-only` and `search --mode lexical` run without network or credentials. The same index can later be backfilled with embeddings for semantic and hybrid retrieval.
 
-The default index file is `data/documents/search.sqlite3`, excluded from Git alongside the other local runtime data. This is a **bounded, single-user retrieval backend** (maximum 20,000 chunks); semantic search currently scans locally stored vectors in Python and is not a production-scale approximate-nearest-neighbor service. Retrieval relevance is not proof that an instruction is safe or correct, and no AI-generated answer or citation verification is implemented until Step 5.
+The default index file is `data/documents/search.sqlite3`, excluded from Git alongside the other local runtime data. This is a **bounded, single-user retrieval backend** (maximum 20,000 chunks); semantic search currently scans locally stored vectors in Python and is not a production-scale approximate-nearest-neighbor service. Retrieval relevance alone is not proof that an instruction is safe or correct. Step 5 checks that answer quotations come from retrieved passages, but cannot automatically prove that a model claim logically follows from a quotation.
+
+**Step 5: Grounded Technical-Manual RAG**
+
+`src/equipops_rag.py` makes the retrieved Step 4 passages usable as a document-grounded question-answering service. It reads the existing Step 3 catalog and Step 4 SQLite index and adds a read-only OpenAI Responses API answer-generation layer. It does **not** require a second vector index, a new document format, or a separate sample dataset.
+
+Capabilities:
+
+- **Complete retrieval-to-answer flow:** Validate a question, confirm the search index exists and is current, retrieve up to eight source passages, produce a bounded context, request a structured answer from the model, and return claims with the original document IDs and locators.
+- **Automatic search-mode selection:** `--mode auto` uses hybrid retrieval when Step 4 embeddings are complete; otherwise it uses the working offline BM25 lexical index. Explicit semantic/hybrid requests require an embedded index and valid provider credentials.
+- **Checked citations:** Every accepted model claim must name one retrieved source (`S1`, `S2`, etc.) and provide an excerpt that actually occurs in that source text. Claims with unknown source IDs, invented excerpts, malformed structured output, or inconsistent abstention are rejected rather than presented as sourced answers.
+- **Insufficient-evidence behavior:** A question that retrieves no passages returns `Insufficient evidence in indexed manuals.` **without calling an LLM**. The model can also abstain when retrieved passages do not support an answer.
+- **Operational safeguards:** Document text is labeled as untrusted, the model receives no write tools, model responses are requested with `store=False`, and the total context, source count, answer claims, and output tokens are bounded. The service does not create bookings, alter maintenance records, or edit imported manuals.
+- **Source-aware output:** Machine-readable results include the answer, supported claims, verified source quotes, document titles, the original Step 3 reference/locator, equipment associations, selected retrieval mode, model usage when available, and abstention status. Later Streamlit, FastAPI, and agent steps will consume this service function rather than reimplementing retrieval or inventing citations.
+
+**Accuracy and security limits:** Citation checking confirms quotation provenance, **not semantic entailment or truth**. A model could still make an incorrect claim beside a real quotation. Search relevance is not calibrated certainty, prompt-injection defenses are incomplete, and indexed manuals may not apply to the user's machine model. A qualified technician must verify safety-critical maintenance guidance against the correct manufacturer's documentation. Model requests send retrieved text to OpenAI; document catalog/index remains local. Scanned PDFs still need OCR. Step 5 is a separate document Q&A service; the single combined agent arrives later in the roadmap.
 
 ### Project structure
 
@@ -138,12 +153,14 @@ equipops-ai/
 │   ├── equipops_core.py
 │   ├── equipops_assistant.py
 │   ├── equipops_documents.py
-│   └── equipops_search.py
+│   ├── equipops_search.py
+│   └── equipops_rag.py
 ├── tests/
 │   ├── test_equipops_core.py
 │   ├── test_equipops_assistant.py
 │   ├── test_equipops_documents.py
-│   └── test_equipops_search.py
+│   ├── test_equipops_search.py
+│   └── test_equipops_rag.py
 └── data/                    # Created at runtime, excluded from Git
     ├── equipops.json        # Local business and customer data
     └── documents/
@@ -156,9 +173,9 @@ Local equipment state and extracted documents may contain private customer or op
 
 ## Requirements
 
-- Python 3.11 or later, with SQLite FTS5 enabled. Step 1 uses the standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`; Step 3 uses `pypdf` and `python-docx`; Step 4 reuses the OpenAI SDK, `python-dotenv`, and standard-library SQLite/FTS5. All external packages are declared in `requirements.txt`.
+- Python 3.11 or later, with SQLite FTS5 enabled. Step 1 uses the standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`; Step 3 uses `pypdf` and `python-docx`; Steps 4 and 5 reuse the OpenAI SDK, `python-dotenv`, and standard-library SQLite/FTS5. All external packages are declared in `requirements.txt`.
 - Windows PowerShell, macOS terminal, or Linux shell.
-- Steps 1 and 3 and Step 4's **lexical-only** mode work without any API key, network, or model billing. Step 2 and Step 4's vector/hybrid features need an OpenAI API key in the project-root `.env`, plus access to the relevant models. API calls may incur charges and embeddings send technical-document text to OpenAI.
+- Steps 1 and 3 and Step 4's **lexical-only** mode work without any API key, network, or model billing. Step 2, Step 5 model answers, and Step 4's vector/hybrid features need an OpenAI API key in the project-root `.env`, plus access to the relevant models. API calls may incur charges and embeddings send technical-document text to OpenAI.
 
 Commands below run from the `equipops-ai` project root, with `src` and `tests` created as shown. The `data/` directory is generated automatically.
 
@@ -381,7 +398,7 @@ Window sizes are **characters, not tokens**. The default window is 1,000 charact
 
 ### Retrieval service interface
 
-The Step 5 grounded RAG service will reuse the existing functions without reimplementing document extraction, ranking, or asset filters:
+The Step 5 grounded RAG service reuses these functions without reimplementing document extraction, ranking, or asset filters:
 
 ```python
 from equipops_search import sync_index, index_status, search_documents, OpenAIEmbedder
@@ -394,7 +411,58 @@ for result in results:
     print(result["reference"], result["start_offset"], result["end_offset"])
 ```
 
-To call these functions without external API access, use `mode="lexical"`; to index locally, call `sync_index(embedder=None)`. `sync_index(embedder=OpenAIEmbedder())` adds semantic vectors. The service returns retrieved passages only and deliberately does not pass untrusted manual text to the Step 2 assistant yet. That model integration is the distinct substantive Step 5 deliverable.
+To call these functions without external API access, use `mode="lexical"`; to index locally, call `sync_index(embedder=None)`. `sync_index(embedder=OpenAIEmbedder())` adds semantic vectors. The Step 4 service returns retrieved passages only. Step 5 consumes them and adds model generation with independently checked citation excerpts; the Step 2 fleet assistant is unchanged.
+
+## Ask questions grounded in technical manuals
+
+Step 5 uses the **existing** ingested manuals and Step 4 index. No manual is downloaded or ingested automatically during a question. If you have not imported the previously provided Takeuchi TB108 operator's manual, import that real PDF using Step 3; then build the index with Step 4:
+
+```powershell
+python src/equipops_documents.py ingest "manuals\Takeuchi_TB108_Operators_Manual.pdf"
+python src/equipops_search.py index
+```
+
+The filename above assumes you have downloaded the official manual into `manuals/` as described previously. The PDF must exist. For a fully offline **retrieval-only** index, use `python src/equipops_search.py index --lexical-only`; Step 5 still needs OpenAI access to **generate** answers when supporting passages are found.
+
+Place your API key in the project-root `.env` (already excluded from Git):
+
+```dotenv
+OPENAI_API_KEY=your_actual_key
+```
+
+Install everything in the root `requirements.txt`:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+Ask a sourced question:
+
+```powershell
+python src/equipops_rag.py "What inspections are required before operating the machine?"
+python src/equipops_rag.py "What does the manual say about hydraulic hoses?" --mode lexical
+```
+
+Use an equipment filter **only when that manual was linked to the matching Step 1 asset ID during ingestion**:
+
+```powershell
+python src/equipops_rag.py "What are the hydraulic inspection requirements?" --asset EX-101
+```
+
+`--mode auto` (the default) uses hybrid retrieval with completed embeddings and otherwise lexical retrieval. Explicit `--mode semantic` or `--mode hybrid` requires Step 4's embedding index. The JSON response includes `abstained`, `answer`, `claims` (each with the exact `reference`, `source_id`, and `evidence_quote`), source details, and optional API token counts. The service returns an abstention if no matching passage is retrieved; it cannot guarantee that relevant information was not missed.
+
+For integration in Python:
+
+```python
+from equipops_rag import answer_question
+
+result = answer_question("What does the manual require before operation?")
+print(result["answer"])
+for claim in result["claims"]:
+    print(claim["reference"], claim["evidence_quote"])
+```
+
+**Note:** Answers are based on the particular imported manuals, not generic equipment knowledge. Do not treat the TB108 manual as applicable to another machine or make safety-critical decisions from the model output alone. API usage may incur charges. The test suite uses mocks and does not spend API credits.
 
 ## Domain interfaces
 
@@ -435,4 +503,4 @@ Run the entire repository test suite from the project root:
 python -m unittest discover -s tests -v
 ```
 
-Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
+Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
