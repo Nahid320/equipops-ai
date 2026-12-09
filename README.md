@@ -6,7 +6,7 @@ EquipOps AI is a single, integrated engineering project for managing constructio
 
 **Product outcome:** A fleet operator can register equipment, manage availability and reservations, import and analyze operational data, consult technical documents with traceable citations, use AI tools for authorized tasks, and view the results in one application. The final system will share a common data model across the command line, web UI, API, and AI tools.
 
-The current release includes the **working equipment operations core (Step 1)**, a **read-only, tool-connected LLM assistant (Step 2)**, **technical-document ingestion linked to existing equipment IDs (Step 3)**, , **persistent lexical, semantic, and hybrid document retrieval (Step 4)**, and **grounded technical-manual Q&A with checked source quotations (Step 5)**. The remaining milestones are an implementation plan, not claims of existing functionality.
+The current release includes the **working equipment operations core (Step 1)**, a **read-only, tool-connected LLM assistant (Step 2)**, **technical-document ingestion linked to existing equipment IDs (Step 3)**, **persistent lexical, semantic, and hybrid document retrieval (Step 4)**, and **grounded technical-manual Q&A with checked source quotations (Step 5)**, and a **transactional SQLite equipment repository with non-destructive JSON migration (Step 6)**. The remaining milestones are an implementation plan, not claims of existing functionality.
 
 ## Architecture and integration principles
 
@@ -73,7 +73,7 @@ The initial domain module is usable immediately, without external packages or an
 - Marking equipment as unavailable for maintenance, preventing new bookings until reactivated.
 - Reviewing inventory, reservations, a simple event history in persisted state, and a fleet-level summary.
 - Validating inputs and storing monetary amounts as integer cents to avoid floating-point errors.
-- Keeping local data in a schema-versioned JSON file, saved via atomic replacement. The subsequent database milestone replaces this temporary persistence layer while preserving the domain operations.
+- Keeping local data in a schema-versioned JSON file, saved via atomic replacement. Step 6 adds a transaction-safe SQL alternative using the same domain rules; earlier JSON consumers remain available until migrated explicitly.
 
 This is a single-user local prototype. It does not yet provide concurrent reservations, invoices, payments, tax rules, role permissions, an accounting ledger, or equipment-specific safety approvals. Marking an asset for maintenance does not automatically cancel earlier reservations; existing reservations must be reviewed by an operator. Closing a booking does not erase historical reservation occupancy. Reports show **gross scheduled booking value**, not verified cash receipts, accounting revenue, or net profit.
 
@@ -154,28 +154,60 @@ equipops-ai/
 │   ├── equipops_assistant.py
 │   ├── equipops_documents.py
 │   ├── equipops_search.py
-│   └── equipops_rag.py
+│   ├── equipops_rag.py
+│   └── equipops_database.py
 ├── tests/
 │   ├── test_equipops_core.py
 │   ├── test_equipops_assistant.py
 │   ├── test_equipops_documents.py
 │   ├── test_equipops_search.py
-│   └── test_equipops_rag.py
+│   ├── test_equipops_rag.py
+│   └── test_equipops_database.py
 └── data/                    # Created at runtime, excluded from Git
-    ├── equipops.json        # Local business and customer data
+    ├── equipops.json        # Legacy fleet JSON; original source preserved
+    ├── equipops.sqlite3     # Step 6 transactional fleet database
     └── documents/
         ├── catalog.json     # Document metadata and asset associations
         ├── blocks/          # Extracted text with source locators
         └── search.sqlite3   # Step 4 FTS5 and persistent vectors
 ```
 
-Local equipment state and extracted documents may contain private customer or operational information. The existing `.gitignore` excludes the entire `data/` directory, as well as `.env` and virtual environments. Later milestones introduce database persistence, explicit security controls, and deployable configuration.
+Local equipment state and extracted documents may contain private customer or operational information. The existing `.gitignore` excludes the entire `data/` directory, as well as `.env` and virtual environments. Step 6 adds SQL persistence alongside legacy JSON; later milestones unify callers, security controls, and deployable configuration.
+
+**Step 6: Transactional Database and JSON Migration**
+
+`src/equipops_database.py` implements a persistent **SQLite operational repository**, using the same validated asset, date, booking, status, and money rules as `src/equipops_core.py`. It supports:
+
+- Versioned SQL schema and repeatable `upgrade` migrations, foreign keys, and relational integrity constraints.
+- **Non-destructive import of existing Step 1 JSON**, preserving assets, bookings, prices, statuses, currency, booking sequence, and event history. The JSON file is not overwritten or deleted.
+- Transactional equipment registration, reservation creation, maintenance status, returns, SQL-backed availability, reports, and audit-event inspection.
+- `BEGIN IMMEDIATE` write transactions and database-level reservation-overlap guards. Competing writers cannot both commit overlapping reservations for the same asset.
+- An integrity command checking stored domain records, schema and foreign keys.
+
+**Compatibility boundary:** Step 2's LLM assistant, Step 3's asset validation, and legacy Step 1 commands still access `data/equipops.json`. They **do not automatically synchronize with** `data/equipops.sqlite3`. The Step 6 database is authoritative for **Step 6 commands** after import, but the application has not yet switched every existing caller to SQL. Do not modify both stores independently and assume they remain identical. This milestone establishes a reusable transactional backend, not a false claim of universal SQL integration.
+
+The service interface returns the Step 1-compatible state shape, making a future changeover possible without inventing a new equipment schema:
+
+```python
+from equipops_database import (
+    load_database_state, migrate_json, add_asset, reserve,
+    change_status, close_booking, available_assets, summarize, integrity,
+)
+
+# Import existing JSON once; source remains untouched.
+migrate_json("data/equipops.json", "data/equipops.sqlite3")
+
+# Read the transactional repository, preserving the existing domain format.
+assets = available_assets("data/equipops.sqlite3", "2027-03-01", "2027-03-03")
+```
+
+SQLite ships with Python, and the database is stored inside the project's already-ignored `data/` directory. The migration mechanism supports the two current schema revisions, refuses to downgrade a newer schema, and can safely repeat an `upgrade` command. This is a local transactional database, not a distributed cloud database.
 
 ## Requirements
 
-- Python 3.11 or later, with SQLite FTS5 enabled. Step 1 uses the standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`; Step 3 uses `pypdf` and `python-docx`; Steps 4 and 5 reuse the OpenAI SDK, `python-dotenv`, and standard-library SQLite/FTS5. All external packages are declared in `requirements.txt`.
+- Python 3.11 or later, with SQLite FTS5 enabled. Step 1 uses the standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`; Step 3 uses `pypdf` and `python-docx`; Steps 4 and 5 reuse the OpenAI SDK, `python-dotenv`, and standard-library SQLite/FTS5. Step 6 uses standard-library SQLite for transactional fleet persistence. All external packages are declared in `requirements.txt`; Step 6 adds no external packages.
 - Windows PowerShell, macOS terminal, or Linux shell.
-- Steps 1 and 3 and Step 4's **lexical-only** mode work without any API key, network, or model billing. Step 2, Step 5 model answers, and Step 4's vector/hybrid features need an OpenAI API key in the project-root `.env`, plus access to the relevant models. API calls may incur charges and embeddings send technical-document text to OpenAI.
+- Steps 1, 3, 6, and Step 4's **lexical-only** mode work without any API key, network, or model billing. Step 2, Step 5 model answers, and Step 4's vector/hybrid features need an OpenAI API key in the project-root `.env`, plus access to the relevant models. API calls may incur charges and embeddings send technical-document text to OpenAI.
 
 Commands below run from the `equipops-ai` project root, with `src` and `tests` created as shown. The `data/` directory is generated automatically.
 
@@ -481,7 +513,7 @@ summarize(path)
 
 All operations use JSON-compatible results and raise `EquipOpsError` on invalid input or conflicting state. `daily_rate` is a decimal amount in the store's currency, fixed at reservation time. The CLI defaults to `CAD`; users may specify another three-letter code when initializing a new store.
 
-The JSON store is not designed for multi-user writes. The database milestone will introduce transaction boundaries, concurrent access control, and a repository adapter while keeping these domain behaviors consistent.
+The JSON store is not designed for multi-user writes. Step 6 now provides a transactional SQLite repository alongside the legacy JSON store. Existing JSON callers are not yet switched to SQLite.
 
 ## Acceptance target for the final release
 
@@ -495,6 +527,38 @@ The release will be considered complete only after these outcomes are demonstrat
 - The software is containerized, tested in CI, observable, documented, and deployed successfully to an accessible cloud environment.
 - A final end-to-end acceptance run exercises representative workflows, error cases, and permissions without depending on unverified model claims.
 
+## Operate the transactional SQLite database
+
+You already have Step 1's local fleet JSON. **Import it** so you keep the equipment and booking history:
+
+```powershell
+python src/equipops_database.py migrate-json --from-json data/equipops.json
+python src/equipops_database.py integrity
+python src/equipops_database.py report
+python src/equipops_database.py assets
+```
+
+If `data/equipops.json` does not exist yet, you may initialize a separate fictional SQL demo instead:
+
+```powershell
+python src/equipops_database.py init --demo
+```
+
+Both initialization and migration refuse to overwrite an existing `data/equipops.sqlite3` file. If it already exists, inspect it instead of deleting it. These two stores are not synchronized and must not be treated as a single live database until existing callers are adapted.
+
+Run real SQLite-backed fleet operations:
+
+```powershell
+python src/equipops_database.py add-asset --id EX-202 --name "Compact excavator" --category excavator --daily-rate 195.00
+python src/equipops_database.py available --start 2027-03-01 --end 2027-03-03
+python src/equipops_database.py book --asset EX-202 --customer "Example Construction" --start 2027-03-01 --end 2027-03-03
+python src/equipops_database.py bookings
+python src/equipops_database.py events
+python src/equipops_database.py upgrade
+```
+
+The `add-asset` command rejects an ID already imported from JSON. The date and customer examples above are fictional. For isolated experimentation, pass `--db data/experiment.sqlite3` **before** a database subcommand. The database CLI needs no API key; existing OpenAI integrations continue to read `.env` from the project root, and the database plus `.env` are excluded from Git.
+
 ## Automated tests
 
 Run the entire repository test suite from the project root:
@@ -503,4 +567,4 @@ Run the entire repository test suite from the project root:
 python -m unittest discover -s tests -v
 ```
 
-Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
+Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
