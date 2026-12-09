@@ -1,4 +1,4 @@
-# EquipOps AI dependencies through Step 8/24.
+# EquipOps AI dependencies through Step 9/24.
 # Step 1 equipment operations use the Python standard library.
 # Step 2: OpenAI Responses assistant, project-root .env configuration.
 openai>=3.0.0,<4.0.0
@@ -15,4 +15,8 @@ python-docx>=1.2.0,<2.0.0
 # No additional third-party dependency is introduced by Step 7.
 
 # Step 8: SQL-backed preventive maintenance and reporting use standard-library sqlite3.
+# No new third-party packages.
+
+# Step 9: deterministic evaluation uses standard-library unittest, hashlib, json, math.
+# Reuses existing OpenAI/python-dotenv only for explicitly opted-in model evaluations.
 # No new third-party packages.

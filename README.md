@@ -6,7 +6,7 @@ EquipOps AI is a single, integrated engineering project for managing constructio
 
 **Product outcome:** A fleet operator can register equipment, manage availability and reservations, import and analyze operational data, consult technical documents with traceable citations, use AI tools for authorized tasks, and view the results in one application. The final system will share a common data model across the command line, web UI, API, and AI tools.
 
-The current release includes the **working equipment operations core (Step 1)**, a **read-only, tool-connected LLM assistant (Step 2)**, **technical-document ingestion linked to existing equipment IDs (Step 3)**, **persistent lexical, semantic, and hybrid document retrieval (Step 4)**, and **grounded technical-manual Q&A with checked source quotations (Step 5)**, and a **transactional SQLite equipment repository with non-destructive JSON migration (Step 6)**. The remaining milestones are an implementation plan, not claims of existing functionality.
+The implemented modules through Step 9 cover fleet operations (1), the read-only LLM assistant (2), manual ingestion (3), document search (4), source-backed RAG (5), transactional SQL fleet records (6), rental actuals and analytics (7), maintenance (8), and labeled offline evaluation and regression checks (9). Steps 10–24 remain a delivery roadmap, not completed functionality. Some earlier JSON-backed components are not yet synchronized with SQL, as detailed below.
 
 ## Architecture and integration principles
 
@@ -205,7 +205,7 @@ SQLite ships with Python, and the database is stored inside the project's alread
 
 ## Requirements
 
-- Python 3.11 or later, with SQLite FTS5 enabled. Step 1 uses the standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`; Step 3 uses `pypdf` and `python-docx`; Steps 4 and 5 reuse the OpenAI SDK, `python-dotenv`, and standard-library SQLite/FTS5. Step 6 uses standard-library SQLite for transactional fleet persistence. All external packages are declared in `requirements.txt`; Step 6 adds no external packages.
+- Python 3.11 or later, with SQLite FTS5 enabled. Step 1 uses the standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`; Step 3 uses `pypdf` and `python-docx`; Steps 4 and 5 reuse the OpenAI SDK, `python-dotenv`, and standard-library SQLite/FTS5. Step 6 uses standard-library SQLite for transactional fleet persistence. All external packages are declared in `requirements.txt`; Steps 6–9 add no external packages.
 - Windows PowerShell, macOS terminal, or Linux shell.
 - Steps 1, 3, 6, and Step 4's **lexical-only** mode work without any API key, network, or model billing. Step 2, Step 5 model answers, and Step 4's vector/hybrid features need an OpenAI API key in the project-root `.env`, plus access to the relevant models. API calls may incur charges and embeddings send technical-document text to OpenAI.
 
@@ -587,7 +587,7 @@ Generate a ready-to-fill CSV **using the booking IDs already in your database**:
 python src/equipops_analytics.py template --out data/rental_actuals_template.csv
 ```
 
-Open `data/rental_actuals_template.csv` and fill `actual_start`, `actual_end` in `YYYY-MM-DD` format, with dates **within the corresponding reservation dates**. Populate any genuinely known `invoiced_amount`, `direct_cost`, `amount_received`, and `notes`. Monetary amounts are decimal strings such as `300.00`. Leave unknown money values empty, and remove rows for bookings that have no verified actual rental dates. The exact header is:
+Open `data/rental_actuals_template.csv` and fill `actual_start`, `actual_end` in `YYYY-MM-DD` format, with dates **within the corresponding reservation dates**. Populate any genuinely known `invoiced_amount`, `direct_cost`, `amount_received`, and `notes`. Monetary amounts are decimal strings such as `300.00`. Leave unknown money values empty, and leave untouched template rows blank if the actual dates have not yet been verified. The importer skips completely blank template rows but rejects partially populated records. The exact header is:
 
 ```text
 booking_id,asset_id,actual_start,actual_end,invoiced_amount,direct_cost,amount_received,notes
@@ -657,6 +657,43 @@ The maintenance workflow does not require an API key; existing OpenAI/Claude int
 
 **Boundaries and safety:** Maintenance scheduling checks bookings *that exist when a work order is created or started*, but Step 6's existing `book` command does not yet enforce **future planned maintenance windows** at SQL-trigger level. Therefore, do not treat planned work orders as a hard reservation lock against bookings made later; recheck prior to starting maintenance and resolve any conflict. Once started, the maintenance status blocks new Step 6 reservations, but it is not a substitute for dispatch coordination. A service completion date must fall inside the planned window; longer work requires an explicit scheduling workflow rather than silently changing dates. Equipment hours and work-order costs are entered observations, not inferred data. Step 1/2 JSON-backed consumers are still separate from the SQL fleet. Keep the local `data/` database out of Git.
 
+## Reproducible AI and business evaluation
+
+**Step 9: Labeled Retrieval, Grounded-Answer and Business Regression Evaluation**
+
+`src/equipops_evaluation.py` evaluates **existing** Step 3 catalog, Step 4 search, Step 5 RAG service, and Step 6/7 SQL reporting; it is not a second retrieval engine, independent chatbot, or fictional analytics implementation. Its JSONL benchmark format explicitly labels what constitutes correct behavior, so a passing result is tied to a known reference or expected business metric instead of an AI self-grade.
+
+- **Retrieval quality:** exact existing source-reference labels; hit@k, recall@k, mean reciprocal rank (MRR)@k and normalized discounted cumulative gain (nDCG)@k. A failed search counts as zero quality and remains visible as a failed test case. Semantic and hybrid modes require the real embedded index; offline lexical mode needs no provider.
+- **RAG behavior:** expected abstention versus grounded response, minimum number of claims, required citation references, and integrity of each source-ID/reference pair. The checks confirm references and response structure, **not** the truth of every natural-language inference. Live model calls are **only performed** when `--run-rag` is explicitly enabled.
+- **SQL analytics regression:** compare selected nested report metrics against manually verified labeled amounts and counts for a specific period. Missing or mismatched metrics fail explicitly; reports reflect Step 7's distinction between booked, recorded actuals, invoiced value, and cash.
+- **Reproducibility:** SHA-256 of the exact benchmark file, per-case results, aggregate scores, recorded mode/k, atomic JSON report output, and an optional prior-run baseline gate. Comparisons reject a different benchmark or evaluation settings. No test results are silently discarded when an individual case encounters a service error.
+
+### Run a complete offline evaluation immediately
+
+The demo subcommand **creates its own clearly labeled synthetic test manual**, ingests it through Step 3, builds a genuine Step 4 lexical index, and generates a labeled benchmark containing an actual indexed source reference. This is safe for testing plumbing; synthetic technical text is **not** real-world service advice or an assessment of the accuracy of your Takeuchi manual.
+
+```powershell
+python src/equipops_evaluation.py demo --out data/evaluation_demo
+python src/equipops_evaluation.py run data/evaluation_demo/benchmark.jsonl --store data/evaluation_demo/documents --mode lexical --out data/evaluation/baseline.json
+python src/equipops_evaluation.py run data/evaluation_demo/benchmark.jsonl --store data/evaluation_demo/documents --mode lexical --baseline data/evaluation/baseline.json --out data/evaluation/latest.json
+```
+
+This is a **test of a synthetic labeled retrieval case**, not proof of production retrieval or model-answer quality. To evaluate your actual imported manuals, create a benchmark containing correct page/paragraph references obtained from your Step 4 results and run with your existing document store. Verified labels must come from a reviewer or source-of-truth document, not from the answer being evaluated.
+
+### Benchmark format
+
+Create a UTF-8 `.jsonl` file with one JSON object per line (each `id` unique). The following are **format illustrations**, not pre-verified labels for your equipment:
+
+```jsonl
+{"id":"manual-ref-1","type":"retrieval","question":"hose inspection","expected_references":["DOC-REPLACE_WITH_REAL_REFERENCE#page:1"]}
+{"id":"manual-qa-1","type":"rag","question":"What inspection does this manual require?","expected_abstain":false,"min_claims":1}
+{"id":"business-1","type":"business","start":"2027-04-01","end":"2027-04-30","expected_metrics":{"asset_count":3}}
+```
+
+Replace illustration values with **actual** references and audited business expectations before using a benchmark to make a quality claim. For `rag` cases, run with `--run-rag` to opt into provider API calls and potential charges. Any OpenAI credentials are loaded by the existing Step 4/5 modules from the project-root `.env`; there is no API key in code or CLI arguments. For real-manual evaluation, ensure Step 4's index is up to date. Baselines must use the **same exact benchmark bytes** and same mode, k, and RAG settings. A run exits nonzero on any failed case or unacceptable regression.
+
+**Limitations:** A single synthetic case cannot establish RAG accuracy, safety or reliability. Real production evaluation requires a sufficiently varied and independently labeled benchmark, including unanswerable questions, multiple equipment categories, and known financial records. The Step 2 JSON assistant and Step 8 maintenance operations do not yet have full dedicated behavioral evaluations here. Step 10 will use these report interfaces for agent-level evaluation without changing the approved 24-step sequence.
+
 ## Automated tests
 
 Run the entire repository test suite from the project root:
@@ -665,4 +702,4 @@ Run the entire repository test suite from the project root:
 python -m unittest discover -s tests -v
 ```
 
-Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. Step 7 tests cover SQL-backed reporting, validation and rejection of wrong asset links and dates, exact money handling, unknown financial fields, completed-rental financial cohorts, atomic multi-row imports, unchanged imports, explicit replacements, template generation, and CLI behavior. Step 8 tests cover policy deadlines, meter readings, work-order state transitions and rollback, booking conflicts, SQL status locks, service updates, audit events, downtime/unknown costs, SQL analytics coexistence, and the maintenance CLI. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
+Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. Step 7 tests cover SQL-backed reporting, validation and rejection of wrong asset links and dates, exact money handling, unknown financial fields, completed-rental financial cohorts, atomic multi-row imports, unchanged imports, explicit replacements, template generation, and CLI behavior. Step 8 tests cover policy deadlines, meter readings, work-order state transitions and rollback, booking conflicts, SQL status locks, service updates, audit events, downtime/unknown costs, SQL analytics coexistence, and the maintenance CLI. Step 9 tests exercise benchmark validation, real Step 3/4 ingest-index-search integration, RAG citation-pair checks using mocked responses, SQL rental-report benchmark cases, regression thresholds, atomic report writes, and complete offline CLI runs. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
