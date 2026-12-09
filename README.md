@@ -6,7 +6,7 @@ EquipOps AI is a single, integrated engineering project for managing constructio
 
 **Product outcome:** A fleet operator can register equipment, manage availability and reservations, import and analyze operational data, consult technical documents with traceable citations, use AI tools for authorized tasks, and view the results in one application. The final system will share a common data model across the command line, web UI, API, and AI tools.
 
-The implemented modules through Step 10 cover fleet operations (1), the legacy read-only LLM assistant (2), manual ingestion (3), document search (4), source-backed RAG (5), transactional SQL fleet records (6), rental actuals and analytics (7), maintenance (8), labeled evaluation (9), and a unified SQL-backed tool-using agent (10). Steps 11–24 remain the delivery roadmap, not completed functionality. The legacy Step 2 assistant still reads JSON; the **Step 10 unified agent reads SQL** directly. Earlier standalone JSON consumers remain available but are not automatically synchronized with SQLite.
+The implemented modules through Step 11 cover fleet operations (1), the legacy read-only LLM assistant (2), manual ingestion (3), document search (4), source-backed RAG (5), transactional SQL fleet records (6), rental actuals and analytics (7), maintenance (8), labeled evaluation (9), a unified SQL-backed tool-using agent (10), and durable LangGraph approval-gated workflows (11). Steps 12–24 remain the delivery roadmap, not completed functionality. The legacy Step 2 assistant still reads JSON; the **Step 10 unified agent reads SQL** directly. Earlier standalone JSON consumers remain available but are not automatically synchronized with SQLite.
 
 ## Architecture and integration principles
 
@@ -43,7 +43,7 @@ The equipment domain is implemented first and remains the authoritative source f
 | 8 | Maintenance and operational intelligence | Structured maintenance records, machine history, fleet reporting, and analytics services |
 | 9 | Reproducible AI and business evaluation | Labeled retrieval/answer tests, deterministic financial checks, and regression evaluation |
 | 10 | Unified tool-using agent | One agent using domain analytics and cited document search with validated tool calls |
-| 11 | LangGraph orchestration | Bounded multi-step agent workflows, recoverable state, and approval gates |
+| 11 | LangGraph orchestration | Read-only multi-stage workflows over SQL and the unified agent, persisted SQLite checkpoints, and explicit approve/reject/resume gates |
 | 12 | Model Context Protocol | MCP tool server and client integrated with the same authorized domain services |
 | 13 | Claude and multi-provider adapters | Anthropic Claude integration, provider switching, configuration, and usage comparisons |
 | 14 | Agent frameworks and policy enforcement | OpenAI Agents SDK implementation integrated with the common tool and authorization layer |
@@ -744,6 +744,50 @@ python src/equipops_agent.py "What does the indexed manual say about hydraulic h
 
 Use `--db` to select a non-default SQL fleet, `--store` for the document catalog, and `--max-tools` to cap tool invocations. The returned JSON includes the answer, executed read-only tools, citation evidence, request usage when available, and error details for failed tools. LangGraph, MCP, Claude/multi-provider routing and OpenAI Agents SDK are **not implemented by Step 10**; they remain the separate, substantial Steps 11–14 in the unchanged roadmap.
 
+**Step 11: LangGraph Orchestration and Durable Approval-Gated Workflows**
+
+`src/equipops_workflows.py` adds a **real LangGraph StateGraph** around the existing Step 10 unified agent. It does not invent a second agent stack, fork the SQL data model, or authorize writes. The graph consists of planning, a mandatory human approval interrupt, an optional three-service data-gathering branch, the Step 10 read-only tool agent, provenance verification, and completion or rejection. Conditional graph edges choose the branch; an explicit model tool-call budget remains enforced by Step 10. The approval gate prevents **all model requests** and SQL read-tool calls until you explicitly resume the paused workflow.
+
+Two supported modes:
+
+- **`question`:** Plan → wait for approval → invoke Step 10 SQL/RAG agent → verify structured tool provenance → return the result.
+- **`fleet-review`:** Plan → wait for approval → collect live Step 6 fleet summary, Step 7 rental analytics, and Step 8 maintenance-due information → invoke Step 10 agent to interpret those records → verify tool provenance → return both the original SQL observations and the answer. Rental analytics require an explicit inclusive reporting period; maintenance as-of date defaults to its end date.
+
+**Durability:** LangGraph checkpoints are stored in `data/workflow_checkpoints.sqlite3` via `langgraph-checkpoint-sqlite`. The graph's thread ID allows a pending approval to resume in a **separate PowerShell process**. The application explicitly closes the checkpoint database at the end of each command to avoid Windows `WinError 32` file locks. Reusing a completed thread ID is rejected, and an approval cannot be applied to a thread not waiting for approval. All workflow checkpoints contain local question text, SQL observations and model outputs, so they must be protected like other potentially sensitive operational data; `data/` is excluded by `.gitignore`.
+
+**Dependencies:** Install from root `requirements.txt`; Step 11 adds `langgraph` and `langgraph-checkpoint-sqlite`. The application continues to load OpenAI credentials from the project-root `.env` through Step 10. No API keys go into source code or PowerShell environment-setting commands. Calls after approval may incur OpenAI charges. Approval applies to *read-only information access and model-cost exposure*, **not** to creating bookings, editing equipment, or approving maintenance work. There are no write tools in this workflow.
+
+### Start and resume a stateful workflow
+
+Ensure the existing Step 6 SQL fleet is initialized, and any desired Step 3/4 documents are ingested and indexed. **Do not reimport JSON data into a database that has already been migrated.**
+
+```powershell
+python -m pip install -r requirements.txt
+python src/equipops_workflows.py start "Summarize the machines and upcoming service needs."
+```
+
+The first command only plans the work and returns JSON containing `"status": "pending_approval"`, the execution plan, and a generated `thread_id`. **No model calls happen before approval.** Copy the returned actual thread ID and run one of these commands (the value shown here is only a format illustration):
+
+```powershell
+python src/equipops_workflows.py resume --thread YOUR_RETURNED_THREAD_ID --approve
+```
+
+To cancel instead of calling the model:
+
+```powershell
+python src/equipops_workflows.py resume --thread YOUR_RETURNED_THREAD_ID --reject
+```
+
+For a **multi-stage SQL business review** across the real SQL records:
+
+```powershell
+python src/equipops_workflows.py start "Review fleet utilization, financial unknowns and overdue maintenance." --mode fleet-review --start 2027-04-01 --end 2027-04-30
+```
+
+Then resume using the new returned `thread_id`. The original SQL observations appear under `observations` in the final JSON and are distinguishable from the model-generated explanation. Override the checkpoint file with `--checkpoints` on both commands only when needed; they must point to the **same** file for resume. The CLI will report a missing or already-completed checkpoint rather than silently starting a new workflow. Use `--max-tools` to bound Step 10 tool calls. Fleet reviews use actual data and dates; a review without relevant bookings does not imply financial revenue.
+
+**Trust and limitations:** Verification checks that the Step 10 result is explicitly read-only, that every reported tool is allowlisted and structurally valid, and that any reported manual citation corresponds to a manual-answer tool result. It cannot establish that the model's natural-language interpretation of the SQL numbers or safety instructions is correct. It cannot prove that sources are applicable to a different machine model. Step 11 provides durable workflow state and approvals, not multi-user authorization, production access control, or queued background execution. The current checkpoint implementation is designed for a single local CLI operator, not concurrent cloud workers. Later security and API milestones will enforce authentication and cross-user isolation.
+
 ## Automated tests
 
 Run the entire repository test suite from the project root:
@@ -752,4 +796,4 @@ Run the entire repository test suite from the project root:
 python -m unittest discover -s tests -v
 ```
 
-Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. Step 7 tests cover SQL-backed reporting, validation and rejection of wrong asset links and dates, exact money handling, unknown financial fields, completed-rental financial cohorts, atomic multi-row imports, unchanged imports, explicit replacements, template generation, and CLI behavior. Step 8 tests cover policy deadlines, meter readings, work-order state transitions and rollback, booking conflicts, SQL status locks, service updates, audit events, downtime/unknown costs, SQL analytics coexistence, and the maintenance CLI. Step 9 tests exercise benchmark validation, real Step 3/4 ingest-index-search integration, RAG citation-pair checks using mocked responses, SQL rental-report benchmark cases, regression thresholds, atomic report writes, and complete offline CLI runs. Step 10 tests cover strict tool schemas and unknown-tool refusal, live SQL fleet and price calculations, maintenance and analytics integrations, citation preservation via the real RAG interface, model-message replay, usage accounting, tool-call limits, failure handling, and project-root `.env` initialization. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
+Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. Step 7 tests cover SQL-backed reporting, validation and rejection of wrong asset links and dates, exact money handling, unknown financial fields, completed-rental financial cohorts, atomic multi-row imports, unchanged imports, explicit replacements, template generation, and CLI behavior. Step 8 tests cover policy deadlines, meter readings, work-order state transitions and rollback, booking conflicts, SQL status locks, service updates, audit events, downtime/unknown costs, SQL analytics coexistence, and the maintenance CLI. Step 9 tests exercise benchmark validation, real Step 3/4 ingest-index-search integration, RAG citation-pair checks using mocked responses, SQL rental-report benchmark cases, regression thresholds, atomic report writes, and complete offline CLI runs. Step 10 tests cover strict tool schemas and unknown-tool refusal, live SQL fleet and price calculations, maintenance and analytics integrations, citation preservation via the real RAG interface, model-message replay, usage accounting, tool-call limits, failure handling, and project-root `.env` initialization. Step 11 tests cover input and date validation, approval routing, read-only SQL gathering, Step 10 delegation, provenance and citation verification, result inspection, thread resume rules, and SQLite checkpoint integration when LangGraph is installed. Offline tests do not need API credentials. A LangGraph runtime integration test is skipped if the LangGraph dependency is unavailable; a skipped test is not a verified pass. Install project dependencies from `requirements.txt` before running it.

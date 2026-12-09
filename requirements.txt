@@ -1,4 +1,4 @@
-# EquipOps AI dependencies through Step 9/24.
+# EquipOps AI dependencies through Step 11/24.
 # Step 1 equipment operations use the Python standard library.
 # Step 2: OpenAI Responses assistant, project-root .env configuration.
 openai>=3.0.0,<4.0.0
@@ -23,3 +23,7 @@ python-docx>=1.2.0,<2.0.0
 
 # Step 10: unified SQL-backed read-only tool agent reuses existing openai and python-dotenv.
 # Calls Step 5 RAG, Step 6 sqlite3 repository and Steps 7–8 service functions. No new PyPI packages.
+
+# Step 11: persistent LangGraph orchestration, human approval interrupts, and SQLite checkpoints.
+langgraph>=1.3.0,<2.0.0
+langgraph-checkpoint-sqlite>=3.1.3,<4.0.0
