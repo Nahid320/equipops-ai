@@ -159,7 +159,9 @@ equipops-ai/
 │   ├── equipops_analytics.py
 │   ├── equipops_maintenance.py
 │   ├── equipops_evaluation.py
-│   └── equipops_agent.py
+│   ├── equipops_agent.py
+│   ├── equipops_workflows.py
+│   └── equipops_mcp.py
 ├── tests/
 │   ├── test_equipops_core.py
 │   ├── test_equipops_assistant.py
@@ -170,7 +172,9 @@ equipops-ai/
 │   ├── test_equipops_analytics.py
 │   ├── test_equipops_maintenance.py
 │   ├── test_equipops_evaluation.py
-│   └── test_equipops_agent.py
+│   ├── test_equipops_agent.py
+│   ├── test_equipops_workflows.py
+│   └── test_equipops_mcp.py
 └── data/                    # Created at runtime, excluded from Git
     ├── equipops.json        # Legacy fleet JSON; original source preserved
     ├── equipops.sqlite3     # Step 6 transactional fleet database
@@ -788,6 +792,38 @@ Then resume using the new returned `thread_id`. The original SQL observations ap
 
 **Trust and limitations:** Verification checks that the Step 10 result is explicitly read-only, that every reported tool is allowlisted and structurally valid, and that any reported manual citation corresponds to a manual-answer tool result. It cannot establish that the model's natural-language interpretation of the SQL numbers or safety instructions is correct. It cannot prove that sources are applicable to a different machine model. Step 11 provides durable workflow state and approvals, not multi-user authorization, production access control, or queued background execution. The current checkpoint implementation is designed for a single local CLI operator, not concurrent cloud workers. Later security and API milestones will enforce authentication and cross-user isolation.
 
+**Step 12: Model Context Protocol Server and Client Integration**
+
+`src/equipops_mcp.py` adds an **official MCP Python SDK v2 server and a protocol client** for the existing SQL-backed EquipOps services, without duplicating or replacing their business logic. The MCP server delegates to the same Step 10 allowlisted dispatcher, Step 6 SQL repository, Step 7 analytics, Step 8 maintenance, and Step 5 citation-preserving manual Q&A. This makes fleet capabilities discoverable and callable by MCP-compatible hosts through a standardized protocol. The default transport is **local stdio**; it exposes no public HTTP endpoint.
+
+The server registers **nine read-only tools**: `fleet_summary`, `fleet_assets`, `check_availability`, `rental_quote`, `rental_analytics`, `maintenance_due`, `maintenance_orders`, `maintenance_report`, and `manual_answer`. It also exposes a `equipops://fleet/summary` read-only resource and a reusable `fleet_review_prompt` prompt. Tool arguments are checked by the Step 10 validator and results are size-limited. Unknown tool names, malformed dates, unsupported arguments, nonexistent SQL databases, and oversized results are rejected. **The MCP server cannot create bookings, update machines, modify maintenance records, or execute arbitrary commands.** The manual Q&A tool uses the model/embeddings API and may incur charges; ordinary fleet, rental, and maintenance tools work without an API key.
+
+### Install and try the MCP server and client
+
+From the project root in your active Windows PowerShell virtual environment:
+
+```powershell
+python -m pip install -r requirements.txt
+
+# Discover actual tools via MCP. The client launches the server subprocess automatically.
+python src/equipops_mcp.py list
+
+# Call the SQL fleet summary through the MCP protocol.
+python src/equipops_mcp.py call fleet_summary
+
+# Query equipment availability using the MCP server.
+python src/equipops_mcp.py call check_availability --args '{"start":"2027-04-01","end":"2027-04-03","category":null}'
+
+# Read an actual rental quote (substitute an asset ID present in your SQLite fleet).
+python src/equipops_mcp.py call rental_quote --args '{"asset_id":"WL-201","start":"2027-04-01","end":"2027-04-03"}'
+```
+
+The Step 6 database must exist before starting the client. By default, the code uses `data/equipops.sqlite3` and the existing Step 3 document store. Use `--db` and `--store` to override them for local development; the connected tool **never** gets to choose either filesystem path. When invoked with `list` or `call`, the client starts a server using the same Python interpreter, completes MCP discovery and execution, then closes the subprocess. No separate terminal session is needed. To run the server directly for an external local MCP host, use `python src/equipops_mcp.py serve` and configure the host's local stdio process with this command (using your Python virtual-environment executable). Never put the API key in the host's arguments or configuration; model credentials remain in the project-root `.env` and that file stays gitignored.
+
+The `manual_answer` tool delegates to Step 5 RAG; it can abstain, and its citations retain document source references. Citation provenance is not proof of a correct technical interpretation. The server exposes local operational data to the **local process that launches it**, so only connect trusted MCP hosts. There is **no user authentication, remote MCP gateway, multi-tenant security, or autonomous write access** at this milestone. Those controls belong to the security and deployment steps. The standalone Step 10 agent continues to use its existing in-process tool calls: this step provides a genuine interoperable MCP boundary rather than falsely claiming that the Step 10 model dynamically selects MCP tools. The future agent-framework and provider milestones can consume the boundary.
+
+The code targets the current official `mcp` SDK **v2**, which uses `from mcp.server import MCPServer` and `from mcp import Client`. Version 1's `FastMCP` import was removed and is not used. See the [official MCP Python SDK documentation](https://github.com/modelcontextprotocol/python-sdk) for setup and protocol information.
+
 ## Automated tests
 
 Run the entire repository test suite from the project root:
@@ -796,4 +832,4 @@ Run the entire repository test suite from the project root:
 python -m unittest discover -s tests -v
 ```
 
-Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. Step 7 tests cover SQL-backed reporting, validation and rejection of wrong asset links and dates, exact money handling, unknown financial fields, completed-rental financial cohorts, atomic multi-row imports, unchanged imports, explicit replacements, template generation, and CLI behavior. Step 8 tests cover policy deadlines, meter readings, work-order state transitions and rollback, booking conflicts, SQL status locks, service updates, audit events, downtime/unknown costs, SQL analytics coexistence, and the maintenance CLI. Step 9 tests exercise benchmark validation, real Step 3/4 ingest-index-search integration, RAG citation-pair checks using mocked responses, SQL rental-report benchmark cases, regression thresholds, atomic report writes, and complete offline CLI runs. Step 10 tests cover strict tool schemas and unknown-tool refusal, live SQL fleet and price calculations, maintenance and analytics integrations, citation preservation via the real RAG interface, model-message replay, usage accounting, tool-call limits, failure handling, and project-root `.env` initialization. Step 11 tests cover input and date validation, approval routing, read-only SQL gathering, Step 10 delegation, provenance and citation verification, result inspection, thread resume rules, and SQLite checkpoint integration when LangGraph is installed. Offline tests do not need API credentials. A LangGraph runtime integration test is skipped if the LangGraph dependency is unavailable; a skipped test is not a verified pass. Install project dependencies from `requirements.txt` before running it.
+Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. Step 7 tests cover SQL-backed reporting, validation and rejection of wrong asset links and dates, exact money handling, unknown financial fields, completed-rental financial cohorts, atomic multi-row imports, unchanged imports, explicit replacements, template generation, and CLI behavior. Step 8 tests cover policy deadlines, meter readings, work-order state transitions and rollback, booking conflicts, SQL status locks, service updates, audit events, downtime/unknown costs, SQL analytics coexistence, and the maintenance CLI. Step 9 tests exercise benchmark validation, real Step 3/4 ingest-index-search integration, RAG citation-pair checks using mocked responses, SQL rental-report benchmark cases, regression thresholds, atomic report writes, and complete offline CLI runs. Step 10 tests cover strict tool schemas and unknown-tool refusal, live SQL fleet and price calculations, maintenance and analytics integrations, citation preservation via the real RAG interface, model-message replay, usage accounting, tool-call limits, failure handling, and project-root `.env` initialization. Step 11 tests cover input and date validation, approval routing, read-only SQL gathering, Step 10 delegation, provenance and citation verification, result inspection, thread resume rules, and SQLite checkpoint integration when LangGraph is installed. Step 12 tests cover the real SQL-backed MCP adapter, strict tool allowlist, unsafe and malformed argument rejection, response normalization, tool-output bounds, client discovery and selection, and an actual in-process MCP protocol interaction when the SDK is installed. Offline tests do not need API credentials. LangGraph and MCP runtime integration tests are skipped when their respective SDK dependencies are unavailable; skipped tests are not verified passes. Install project dependencies from `requirements.txt` before running it.
