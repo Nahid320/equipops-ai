@@ -1,4 +1,4 @@
-# EquipOps AI dependencies through Step 14/24.
+# EquipOps AI dependencies through Step 15/24.
 # Step 1 equipment operations use the Python standard library.
 # Step 2: OpenAI Responses assistant, project-root .env configuration.
 openai>=3.0.0,<4.0.0
@@ -36,3 +36,6 @@ anthropic>=2.14.0,<3.0.0
 
 # Step 14: OpenAI Agents SDK orchestration over the existing read-only SQL tools.
 openai-agents>=0.27.0,<0.28.0
+
+# Step 15: validated JPEG/PNG/WebP image preprocessing and metadata removal.
+Pillow>=11.0.0,<13.0.0
