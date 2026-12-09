@@ -6,7 +6,7 @@ EquipOps AI is a single, integrated engineering project for managing constructio
 
 **Product outcome:** A fleet operator can register equipment, manage availability and reservations, import and analyze operational data, consult technical documents with traceable citations, use AI tools for authorized tasks, and view the results in one application. The final system will share a common data model across the command line, web UI, API, and AI tools.
 
-The implemented modules through Step 9 cover fleet operations (1), the read-only LLM assistant (2), manual ingestion (3), document search (4), source-backed RAG (5), transactional SQL fleet records (6), rental actuals and analytics (7), maintenance (8), and labeled offline evaluation and regression checks (9). Steps 10–24 remain a delivery roadmap, not completed functionality. Some earlier JSON-backed components are not yet synchronized with SQL, as detailed below.
+The implemented modules through Step 10 cover fleet operations (1), the legacy read-only LLM assistant (2), manual ingestion (3), document search (4), source-backed RAG (5), transactional SQL fleet records (6), rental actuals and analytics (7), maintenance (8), labeled evaluation (9), and a unified SQL-backed tool-using agent (10). Steps 11–24 remain the delivery roadmap, not completed functionality. The legacy Step 2 assistant still reads JSON; the **Step 10 unified agent reads SQL** directly. Earlier standalone JSON consumers remain available but are not automatically synchronized with SQLite.
 
 ## Architecture and integration principles
 
@@ -155,14 +155,22 @@ equipops-ai/
 │   ├── equipops_documents.py
 │   ├── equipops_search.py
 │   ├── equipops_rag.py
-│   └── equipops_database.py
+│   ├── equipops_database.py
+│   ├── equipops_analytics.py
+│   ├── equipops_maintenance.py
+│   ├── equipops_evaluation.py
+│   └── equipops_agent.py
 ├── tests/
 │   ├── test_equipops_core.py
 │   ├── test_equipops_assistant.py
 │   ├── test_equipops_documents.py
 │   ├── test_equipops_search.py
 │   ├── test_equipops_rag.py
-│   └── test_equipops_database.py
+│   ├── test_equipops_database.py
+│   ├── test_equipops_analytics.py
+│   ├── test_equipops_maintenance.py
+│   ├── test_equipops_evaluation.py
+│   └── test_equipops_agent.py
 └── data/                    # Created at runtime, excluded from Git
     ├── equipops.json        # Legacy fleet JSON; original source preserved
     ├── equipops.sqlite3     # Step 6 transactional fleet database
@@ -694,6 +702,48 @@ Replace illustration values with **actual** references and audited business expe
 
 **Limitations:** A single synthetic case cannot establish RAG accuracy, safety or reliability. Real production evaluation requires a sufficiently varied and independently labeled benchmark, including unanswerable questions, multiple equipment categories, and known financial records. The Step 2 JSON assistant and Step 8 maintenance operations do not yet have full dedicated behavioral evaluations here. Step 10 will use these report interfaces for agent-level evaluation without changing the approved 24-step sequence.
 
+**Step 10: Unified SQL-Backed Tool-Using AI Agent**
+
+`src/equipops_agent.py` adds one **read-only OpenAI Responses agent** over the *existing business services*, rather than inventing its own dataset or reimplementing rental accounting. It connects Step 6's transactional SQLite fleet, Step 7's rental and financial report, Step 8's maintenance records, and Step 5's citation-checked RAG manual answers to a single natural-language interface. Step 2 remains a legacy JSON-based assistant; use Step 10 for authoritative SQL-backed answers.
+
+Available validated tools:
+
+- `fleet_summary` and `fleet_assets`: live SQL fleet counts, status, daily rates and inventory, omitting private customer information.
+- `check_availability` and `rental_quote`: use the existing inclusive-day reservation rules. A quote checks booked dates and availability, but **never creates a reservation**.
+- `rental_analytics`: real SQL booked utilization, recorded utilization, invoice/cost/cash information, and the Step 7 financial definitions. Missing actual figures are not treated as zero.
+- `maintenance_due`, `maintenance_orders`, `maintenance_report`: existing SQL preventive maintenance, work-order status, costs, and downtime. No work orders are changed.
+- `manual_answer`: delegates to Step 5 grounded RAG over the imported Step 3 documents and current Step 4 index, preserves retrieved source references and evidence quotations; insufficient source evidence results in an abstention.
+
+The agent rejects unknown tools and malformed argument schemas; executes at most one tool call per model turn; has a configurable hard cap on tool calls; does not expose arbitrary SQL, shell or filesystem tools; uses `store=False` and a new stateless request history for each question; and returns tool results plus structured manual citations in its JSON response. The model's free-form narrative is **not independently fact-checked**, even when its underlying tool results are correct. Manual citation validation checks that quotations appear in the retrieved text, not that technical interpretations are safe or logically entailed. Do not use the agent to approve equipment service or override operational safety procedures.
+
+### Unified agent setup and examples
+
+Use the **same existing SQLite database** created in Step 6. If your `data/equipops.sqlite3` is already present, keep it; do not re-initialize it or repeat JSON migration. For a new empty project, you can seed clearly fictional demo equipment once with:
+
+```powershell
+python src/equipops_database.py init --demo
+```
+
+Install dependencies using the root `requirements.txt`. Put `OPENAI_API_KEY=...` in project-root `.env`; the agent loads it automatically using `python-dotenv` before creating any OpenAI client. An optional `OPENAI_MODEL=...` can be configured in `.env` for model choice in future modules; Step 10's CLI supports `--model` to override its default. **Never commit `.env`.** Model calls and semantic retrieval can incur API charges.
+
+Run SQL-backed fleet, quote, and analytics queries:
+
+```powershell
+python src/equipops_agent.py "Summarize our fleet and scheduled rental value."
+python src/equipops_agent.py "Is WL-201 available from 2027-04-01 through 2027-04-03? Give me a quote."
+python src/equipops_agent.py "What is our recorded rental utilization in April 2027, and which financial fields are unknown?"
+python src/equipops_agent.py "Which maintenance work orders are open, and which equipment is due for service as of 2027-04-01?"
+```
+
+For technical-manual answers, ingest and index a real, applicable equipment manual through Steps 3–4 first. If no manual is indexed, the manual tool reports that the index must be built rather than pretending a manual exists.
+
+```powershell
+python src/equipops_search.py index
+python src/equipops_agent.py "What does the indexed manual say about hydraulic hose inspections? Show references."
+```
+
+Use `--db` to select a non-default SQL fleet, `--store` for the document catalog, and `--max-tools` to cap tool invocations. The returned JSON includes the answer, executed read-only tools, citation evidence, request usage when available, and error details for failed tools. LangGraph, MCP, Claude/multi-provider routing and OpenAI Agents SDK are **not implemented by Step 10**; they remain the separate, substantial Steps 11–14 in the unchanged roadmap.
+
 ## Automated tests
 
 Run the entire repository test suite from the project root:
@@ -702,4 +752,4 @@ Run the entire repository test suite from the project root:
 python -m unittest discover -s tests -v
 ```
 
-Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. Step 7 tests cover SQL-backed reporting, validation and rejection of wrong asset links and dates, exact money handling, unknown financial fields, completed-rental financial cohorts, atomic multi-row imports, unchanged imports, explicit replacements, template generation, and CLI behavior. Step 8 tests cover policy deadlines, meter readings, work-order state transitions and rollback, booking conflicts, SQL status locks, service updates, audit events, downtime/unknown costs, SQL analytics coexistence, and the maintenance CLI. Step 9 tests exercise benchmark validation, real Step 3/4 ingest-index-search integration, RAG citation-pair checks using mocked responses, SQL rental-report benchmark cases, regression thresholds, atomic report writes, and complete offline CLI runs. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
+Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. Step 7 tests cover SQL-backed reporting, validation and rejection of wrong asset links and dates, exact money handling, unknown financial fields, completed-rental financial cohorts, atomic multi-row imports, unchanged imports, explicit replacements, template generation, and CLI behavior. Step 8 tests cover policy deadlines, meter readings, work-order state transitions and rollback, booking conflicts, SQL status locks, service updates, audit events, downtime/unknown costs, SQL analytics coexistence, and the maintenance CLI. Step 9 tests exercise benchmark validation, real Step 3/4 ingest-index-search integration, RAG citation-pair checks using mocked responses, SQL rental-report benchmark cases, regression thresholds, atomic report writes, and complete offline CLI runs. Step 10 tests cover strict tool schemas and unknown-tool refusal, live SQL fleet and price calculations, maintenance and analytics integrations, citation preservation via the real RAG interface, model-message replay, usage accounting, tool-call limits, failure handling, and project-root `.env` initialization. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
