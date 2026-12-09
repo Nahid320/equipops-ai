@@ -10,3 +10,6 @@ python-docx>=1.2.0,<2.0.0
 # No additional PyPI dependencies are required for Step 4.
 # Step 5 uses existing OpenAI Responses SDK and python-dotenv; no new PyPI dependency.
 # Step 6: transactional SQL repository uses Python standard-library sqlite3.
+
+# Step 7: CSV rental actuals, SQLite transactions and SQL analytics use the Python standard library.
+# No additional third-party dependency is introduced by Step 7.

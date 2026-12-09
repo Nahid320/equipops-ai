@@ -559,6 +559,104 @@ python src/equipops_database.py upgrade
 
 The `add-asset` command rejects an ID already imported from JSON. The date and customer examples above are fictional. For isolated experimentation, pass `--db data/experiment.sqlite3` **before** a database subcommand. The database CLI needs no API key; existing OpenAI integrations continue to read `.env` from the project root, and the database plus `.env` are excluded from Git.
 
+## Rental data pipeline and SQL fleet analytics
+
+**Step 7: Rental Data Pipeline and Analytics**
+
+`src/equipops_analytics.py` extends the Step 6 SQLite database with a separately versioned `rental_actuals` table. The Step 6 fleet and booking records remain authoritative: imports refer to existing reservation IDs and asset IDs, and do not create new reservations, invent actual usage, or alter booking prices. The extension uses standard-library `csv`, `decimal`, and `sqlite3`, so no additional PyPI dependency is introduced.
+
+**What this step provides:**
+
+- A **real-data CSV workflow**: export a CSV template populated with the existing SQL booking and asset IDs; enter actual service dates and figures obtained from your own rental records. The template deliberately leaves actual dates, invoices, costs, and payments **blank** because these are not inferable from reservations. **Untouched rows are skipped by the importer** and do not create fictitious rental actuals. No external sample file is required.
+- **Validated and atomic ingestion**: strict CSV header, valid existing booking/asset pairing, actual dates contained within the reserved date range, exact cent-value parsing, duplicate detection, file-size and row limits, and an all-or-nothing SQL transaction. Reimporting unchanged records changes nothing; revised figures require `--replace`. `--dry-run` validates without writing rental actuals or audit events.
+- **Audited operational observations**: one current actuals record per booking, recorded dates, optional invoiced value, optional direct costs, optional cash collected, free-text notes, and SQL audit events. Empty financial cells mean *unknown*, **not zero**.
+- **SQL-backed reporting**: booked rental days and gross scheduled value calculated from the Step 6 reservation/rate snapshots; separately recorded actual days; per-asset and fleet utilization over an inclusive calendar period; category filtering; a distinct financial cohort for rentals whose actual end date falls within the report window.
+- **Unambiguous finance metrics**: gross invoiced value, cash received, direct costs, *estimated contribution* (invoiced minus direct costs when values are complete), and unreceived invoiced balance (where both fields are known). These are not recognized accounting revenue, actual profit, or verified cash reconciliation. Reports do not assume the absence of records means unused equipment.
+
+### Setup and example workflow
+
+Initialize the analytics extension in the existing SQLite fleet database (create or migrate the Step 6 database first):
+
+```powershell
+python src/equipops_analytics.py init
+```
+
+Generate a ready-to-fill CSV **using the booking IDs already in your database**:
+
+```powershell
+python src/equipops_analytics.py template --out data/rental_actuals_template.csv
+```
+
+Open `data/rental_actuals_template.csv` and fill `actual_start`, `actual_end` in `YYYY-MM-DD` format, with dates **within the corresponding reservation dates**. Populate any genuinely known `invoiced_amount`, `direct_cost`, `amount_received`, and `notes`. Monetary amounts are decimal strings such as `300.00`. Leave unknown money values empty. Leave fully untouched template rows in place: they will be reported as `skipped` and will not be imported. For a partially entered row, you must complete both real rental dates or remove the partial entries; partially filled rows still fail validation. The exact header is:
+
+```text
+booking_id,asset_id,actual_start,actual_end,invoiced_amount,direct_cost,amount_received,notes
+```
+
+Validate the data and then import it. An untouched template imports **zero observations** and reports the number of skipped rows; this is expected, not a populated actuals dataset:
+
+```powershell
+python src/equipops_analytics.py import data/rental_actuals_template.csv --dry-run
+python src/equipops_analytics.py import data/rental_actuals_template.csv
+```
+
+If a row was already imported with a different value, compare it with your source documents and use `--replace` **only for an intentional correction**:
+
+```powershell
+python src/equipops_analytics.py import data/rental_actuals_template.csv --replace
+```
+
+Get a report on real SQL booking dates and any actuals you recorded:
+
+```powershell
+python src/equipops_analytics.py report --start 2027-04-01 --end 2027-04-30
+python src/equipops_analytics.py report --start 2027-04-01 --end 2027-04-30 --category excavator
+```
+
+To use a different existing database, pass `--db PATH` **before** the subcommand (for example `python src/equipops_analytics.py --db data/experiment.sqlite3 report ...`). The report is JSON for future agent, FastAPI, and Streamlit integrations; it does **not** use an LLM and it makes no network calls.
+
+**Metric definitions and limitations:** Utilization uses *calendar days* as denominator: `asset count × inclusive days`, with separate booked and recorded-actual numerators. Historical closed bookings remain included in booked utilization. Actual utilization includes **only imported observations**: an unrecorded rental is missing data, not proven idle time. Gross scheduled value allocates each booking's snapshotted daily rate to days overlapping the report interval. Financial totals, by contrast, include the *whole* amount for each observed rental **ending** within the requested interval, rather than falsely allocating invoices or payments to days without transaction dates. Missing financial values prevent aggregate totals and contribution figures from being presented as complete. Actual return outside the original booked dates must be corrected in the booking workflow first; this version rejects such inconsistent data. No tax, discount, billing adjustment, maintenance downtime, recognized revenue, invoice date, payment timestamp, financing cost, depreciation, net profitability, or accounting ledger is modeled yet. The customer PII remains solely in the protected Step 6 database. **Treat local CSV/SQLite files as sensitive business data and do not commit them to Git.**
+
+The JSON-backed Step 1/2 fleet consumers are **not yet synchronized** with Step 6 SQL; Step 7 uses the SQL source exclusively. Step 8 adds maintenance and operational reporting on this same SQL repository; JSON consumers still do not synchronize automatically.
+
+## Maintenance and operational intelligence
+
+**Step 8: Preventive Maintenance and Operational Intelligence**
+
+`src/equipops_maintenance.py` extends the **same Step 6 SQLite fleet database** with versioned maintenance tables, preventive service policies, equipment hour-meter observations, audited work orders, operational downtime reports, and maintenance cost recording. The extension is additive: it retains all existing Step 6 assets/bookings, Step 7 rental actuals, and Step 6 schema version. It requires no new Python package. It is **rule-based maintenance intelligence**, not a predictive failure model; predictions must never be represented as observed equipment failures.
+
+**Integrated capabilities:**
+
+- Preventive policies per existing asset, with a calendar interval, engine-hour interval, or both. Due flags use either measured hours or calendar deadlines; missing meter readings are reported as *unknown*, not assumed below the threshold. Creating a plan explicitly supplies its baseline date and meter reading, and prevents accidental silent resets of service history.
+- Monotonic, auditable hour-meter observations. A new reading must exceed all previously recorded readings and the policy baseline. A maintenance completion can advance the service baseline; when engine hours are supplied they cannot exceed the last recorded meter observation.
+- Maintenance work orders tied to existing Step 6 equipment and constrained to a validated date range. `planned`, `open`, `completed`, and `cancelled` are explicit states. Schedule creation rejects date overlaps with **existing** bookings and other planned/open maintenance orders; invalid transitions and partial writes roll back atomically.
+- Starting a work order changes the Step 6 asset's operational status to `maintenance`, so Step 6 availability and booking rules reject new rentals for that asset while work is active. Completing or cancelling the final open order releases the maintenance lock and restores the earlier available/maintenance status. The original status is preserved if the asset was already under maintenance.
+- Completed orders retain actual service dates, optional directly recorded cost, and optional service-hour reading. The database audit log records plan setup, meter readings, work-order creation, starts, completion, and cancellations.
+- Fleet reporting shows *observed* historic maintenance asset-days, fleet calendar-day capacity, completed-order count, open work orders, and recorded maintenance costs. Unknown costs are clearly flagged; an incomplete/open order is not invented as historic actual downtime. Costs are whole-order totals for completed orders overlapping a selected reporting window, **not** prorated financial transactions.
+
+**Run from the `equipops-ai` root, using your existing SQLite database:**
+
+```powershell
+python src/equipops_maintenance.py init
+python src/equipops_maintenance.py plan --asset EX-101 --baseline 2027-01-01 --days 90 --hours 250 --baseline-hours 0
+python src/equipops_maintenance.py meter --asset EX-101 --hours 120
+python src/equipops_maintenance.py due --as-of 2027-04-01
+python src/equipops_maintenance.py schedule --asset EX-101 --title "Hydraulic system inspection" --start 2027-05-01 --end 2027-05-02
+python src/equipops_maintenance.py orders
+```
+
+Use an asset ID that exists in **your** Step 6 database. The example dates are illustrative; choose an interval without an existing booking. The `schedule` result includes an integer `id`. Use that real order ID in the following commands (here the example uses `1`):
+
+```powershell
+python src/equipops_maintenance.py start --order 1
+python src/equipops_maintenance.py complete --order 1 --start 2027-05-01 --end 2027-05-02 --cost 120.00 --service-hours 120
+python src/equipops_maintenance.py report --start 2027-05-01 --end 2027-05-31
+```
+
+The maintenance workflow does not require an API key; existing OpenAI/Claude integrations continue to read credentials from `.env` when applicable. In this step, **no new API credential** is needed, and `.env` is not changed. To point at a different existing SQL database, put `--db PATH` **before** the subcommand. An asset under maintenance cannot be booked through the Step 6 database interface.
+
+**Boundaries and safety:** Maintenance scheduling checks bookings *that exist when a work order is created or started*, but Step 6's existing `book` command does not yet enforce **future planned maintenance windows** at SQL-trigger level. Therefore, do not treat planned work orders as a hard reservation lock against bookings made later; recheck prior to starting maintenance and resolve any conflict. Once started, the maintenance status blocks new Step 6 reservations, but it is not a substitute for dispatch coordination. A service completion date must fall inside the planned window; longer work requires an explicit scheduling workflow rather than silently changing dates. Equipment hours and work-order costs are entered observations, not inferred data. Step 1/2 JSON-backed consumers are still separate from the SQL fleet. Keep the local `data/` database out of Git.
+
 ## Automated tests
 
 Run the entire repository test suite from the project root:
@@ -567,4 +665,4 @@ Run the entire repository test suite from the project root:
 python -m unittest discover -s tests -v
 ```
 
-Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
+Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. Step 5 tests verify complete ingest-to-retrieval-to-answer integration, quotation/citation checks, abstentions, stale-index rejection, failure handling, bounded context, and structured outputs. Step 6 tests cover non-destructive JSON migration, concurrent booking conflicts, SQL constraints, transaction rollback, schema upgrades, fleet summaries, and database CLI operations. Step 7 tests cover SQL-backed reporting, validation and rejection of wrong asset links and dates, exact money handling, unknown financial fields, completed-rental financial cohorts, atomic multi-row imports, unchanged imports, explicit replacements, template generation, and CLI behavior. Step 8 tests cover policy deadlines, meter readings, work-order state transitions and rollback, booking conflicts, SQL status locks, service updates, audit events, downtime/unknown costs, SQL analytics coexistence, and the maintenance CLI. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
