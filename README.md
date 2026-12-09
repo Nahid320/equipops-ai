@@ -567,7 +567,7 @@ The `add-asset` command rejects an ID already imported from JSON. The date and c
 
 **What this step provides:**
 
-- A **real-data CSV workflow**: export a CSV template populated with the existing SQL booking and asset IDs; enter actual service dates and figures obtained from your own rental records. The template deliberately leaves actual dates, invoices, costs, and payments **blank** because these are not inferable from reservations. **Untouched rows are skipped by the importer** and do not create fictitious rental actuals. No external sample file is required.
+- A **real-data CSV workflow**: export a CSV template populated with the existing SQL booking and asset IDs; enter actual service dates and figures obtained from your own rental records. The template deliberately leaves actual dates, invoices, costs, and payments **blank** because these are not inferable from reservations. No external sample file is required.
 - **Validated and atomic ingestion**: strict CSV header, valid existing booking/asset pairing, actual dates contained within the reserved date range, exact cent-value parsing, duplicate detection, file-size and row limits, and an all-or-nothing SQL transaction. Reimporting unchanged records changes nothing; revised figures require `--replace`. `--dry-run` validates without writing rental actuals or audit events.
 - **Audited operational observations**: one current actuals record per booking, recorded dates, optional invoiced value, optional direct costs, optional cash collected, free-text notes, and SQL audit events. Empty financial cells mean *unknown*, **not zero**.
 - **SQL-backed reporting**: booked rental days and gross scheduled value calculated from the Step 6 reservation/rate snapshots; separately recorded actual days; per-asset and fleet utilization over an inclusive calendar period; category filtering; a distinct financial cohort for rentals whose actual end date falls within the report window.
@@ -587,13 +587,13 @@ Generate a ready-to-fill CSV **using the booking IDs already in your database**:
 python src/equipops_analytics.py template --out data/rental_actuals_template.csv
 ```
 
-Open `data/rental_actuals_template.csv` and fill `actual_start`, `actual_end` in `YYYY-MM-DD` format, with dates **within the corresponding reservation dates**. Populate any genuinely known `invoiced_amount`, `direct_cost`, `amount_received`, and `notes`. Monetary amounts are decimal strings such as `300.00`. Leave unknown money values empty. Leave fully untouched template rows in place: they will be reported as `skipped` and will not be imported. For a partially entered row, you must complete both real rental dates or remove the partial entries; partially filled rows still fail validation. The exact header is:
+Open `data/rental_actuals_template.csv` and fill `actual_start`, `actual_end` in `YYYY-MM-DD` format, with dates **within the corresponding reservation dates**. Populate any genuinely known `invoiced_amount`, `direct_cost`, `amount_received`, and `notes`. Monetary amounts are decimal strings such as `300.00`. Leave unknown money values empty, and remove rows for bookings that have no verified actual rental dates. The exact header is:
 
 ```text
 booking_id,asset_id,actual_start,actual_end,invoiced_amount,direct_cost,amount_received,notes
 ```
 
-Validate the data and then import it. An untouched template imports **zero observations** and reports the number of skipped rows; this is expected, not a populated actuals dataset:
+Validate the data and then import it:
 
 ```powershell
 python src/equipops_analytics.py import data/rental_actuals_template.csv --dry-run
