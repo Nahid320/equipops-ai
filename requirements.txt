@@ -1,4 +1,4 @@
-# EquipOps AI dependencies through Step 15/24.
+# EquipOps AI dependencies through Step 17/24.
 # Step 1 equipment operations use the Python standard library.
 # Step 2: OpenAI Responses assistant, project-root .env configuration.
 openai>=3.0.0,<4.0.0
@@ -43,3 +43,7 @@ Pillow>=11.0.0,<13.0.0
 # Step 16: technician voice transcription and structured note extraction use the
 # existing openai and python-dotenv packages; standard-library wave/sqlite3.
 # No new third-party package is required.
+
+# Step 17: cross-modal sessions and opt-in memory use existing openai,
+# python-dotenv, Pillow (via Step 15), and standard-library SQLite.
+# No new third-party dependencies are introduced.
