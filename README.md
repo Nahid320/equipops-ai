@@ -6,7 +6,7 @@ EquipOps AI is a single, integrated engineering project for managing constructio
 
 **Product outcome:** A fleet operator can register equipment, manage availability and reservations, import and analyze operational data, consult technical documents with traceable citations, use AI tools for authorized tasks, and view the results in one application. The final system will share a common data model across the command line, web UI, API, and AI tools.
 
-The current release includes the **working equipment operations core (Step 1)**, a **read-only, tool-connected LLM assistant (Step 2)**, and **persistent technical-document ingestion connected to existing equipment IDs (Step 3)**. The remaining milestones are an implementation plan, not claims of existing functionality.
+The current release includes the **working equipment operations core (Step 1)**, a **read-only, tool-connected LLM assistant (Step 2)**, **technical-document ingestion linked to existing equipment IDs (Step 3)**, and **persistent lexical, semantic, and hybrid document retrieval with source references (Step 4)**. The remaining milestones are an implementation plan, not claims of existing functionality.
 
 ## Architecture and integration principles
 
@@ -108,7 +108,23 @@ Core capabilities:
 - **Operate the catalog:** List documents, filter by equipment ID, inspect text excerpts, view summary statistics, and remove a document and its stored text.
 - **Fail safely on problematic inputs:** Rejects unreadable files, corrupt or unsupported formats, insufficient text, invalid asset IDs, oversized files, excessive PDF pages, encrypted PDFs, and oversized compressed DOCX archives. Batch ingestion reports per-file errors rather than discarding successful imports.
 
-**Extraction limitations:** This stage processes text that can be extracted directly; scanned or image-only PDF pages require a later OCR workflow. Source text may be incomplete or reordered in complex PDF layouts, Word headers/footers and nested objects are not comprehensively extracted, and no maintenance instruction is independently validated. Ingested text is untrusted and remains local. Step 4 introduces chunking and semantic/hybrid retrieval; Step 5 introduces document-grounded assistant answers and citation verification. The Step 2 assistant **cannot yet answer questions from ingested manuals**. This separation prevents implying nonexistent RAG functionality.
+**Extraction limitations:** This stage processes text that can be extracted directly; scanned or image-only PDF pages require a later OCR workflow. Source text may be incomplete or reordered in complex PDF layouts, Word headers/footers and nested objects are not comprehensively extracted, and no maintenance instruction is independently validated. Ingested text is untrusted. Step 4 can send the extracted text to OpenAI when embedding is enabled; offline lexical search keeps it local. Step 5 introduces document-grounded assistant answers and citation verification. The Step 2 assistant **cannot yet answer questions from ingested manuals**. This separation prevents implying nonexistent RAG functionality.
+
+**Step 4: Persistent Semantic and Hybrid Document Search**
+
+`src/equipops_search.py` extends the Step 3 catalog into a reusable, persistent retrieval service. It does not invent its own manuals or equipment records. It loads only verified Step 3 extracted blocks through `iter_blocks()` and indexes their actual text, source locators, and Step 1 equipment associations.
+
+Capabilities:
+
+- **Traceable overlapping chunks:** Split long paragraphs/pages/table rows into stable chunks with source `DOC-...#page:N`, `#paragraph:N`, `#table:N:row:N`, or `#lines:N-N` references and start/end character offsets into the original extracted block. Search results include the actual passage text.
+- **SQLite FTS5 full-text search:** Offline lexical retrieval uses SQLite's native BM25 ranking, with the indexed document title and passage text. Query terms are escaped before FTS execution, and optional equipment-ID filters apply to results.
+- **Real vector embeddings:** The OpenAI Embeddings API produces vectors for extracted document passages using `text-embedding-3-small` by default. Vectors are validated, L2-normalized, and stored in the local SQLite search database. Natural-language queries are embedded using the same configured model, then compared using cosine similarity.
+- **Hybrid ranking:** Reciprocal-rank fusion combines independent BM25 and semantic ranking lists. Results have explicit `lexical_rank`, `semantic_rank`, `similarity`, and fusion `score` fields; no claim of calibrated probability is made.
+- **Incremental synchronization:** Unchanged passages retain their embeddings without repeat API calls. New or revised documents introduce new chunks, deleted documents are removed from both indexes, and changes to equipment associations update filtering without re-embedding text. A model or chunk-configuration change requires explicit `--rebuild`.
+- **Index integrity and freshness:** The Step 3 catalog fingerprint detects new, revised, removed, and relinked documents. Search refuses to use a stale index. Embeddings are generated before SQLite writes, and synchronization commits changes within a transaction to preserve previously indexed content on provider failures.
+- **Offline path:** `index --lexical-only` and `search --mode lexical` run without network or credentials. The same index can later be backfilled with embeddings for semantic and hybrid retrieval.
+
+The default index file is `data/documents/search.sqlite3`, excluded from Git alongside the other local runtime data. This is a **bounded, single-user retrieval backend** (maximum 20,000 chunks); semantic search currently scans locally stored vectors in Python and is not a production-scale approximate-nearest-neighbor service. Retrieval relevance is not proof that an instruction is safe or correct, and no AI-generated answer or citation verification is implemented until Step 5.
 
 ### Project structure
 
@@ -121,25 +137,28 @@ equipops-ai/
 ├── src/
 │   ├── equipops_core.py
 │   ├── equipops_assistant.py
-│   └── equipops_documents.py
+│   ├── equipops_documents.py
+│   └── equipops_search.py
 ├── tests/
 │   ├── test_equipops_core.py
 │   ├── test_equipops_assistant.py
-│   └── test_equipops_documents.py
+│   ├── test_equipops_documents.py
+│   └── test_equipops_search.py
 └── data/                    # Created at runtime, excluded from Git
     ├── equipops.json        # Local business and customer data
     └── documents/
         ├── catalog.json     # Document metadata and asset associations
-        └── blocks/          # Extracted text with source locators
+        ├── blocks/          # Extracted text with source locators
+        └── search.sqlite3   # Step 4 FTS5 and persistent vectors
 ```
 
 Local equipment state and extracted documents may contain private customer or operational information. The existing `.gitignore` excludes the entire `data/` directory, as well as `.env` and virtual environments. Later milestones introduce database persistence, explicit security controls, and deployable configuration.
 
 ## Requirements
 
-- Python 3.11 or later. Step 1 uses the Python standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`; Step 3 uses `pypdf` and `python-docx`. All external dependencies are declared in `requirements.txt`.
+- Python 3.11 or later, with SQLite FTS5 enabled. Step 1 uses the standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`; Step 3 uses `pypdf` and `python-docx`; Step 4 reuses the OpenAI SDK, `python-dotenv`, and standard-library SQLite/FTS5. All external packages are declared in `requirements.txt`.
 - Windows PowerShell, macOS terminal, or Linux shell.
-- Steps 1 and 3 work without any API key, network, or model billing. Step 2 requires an OpenAI API key in the project-root `.env`, access to a model supporting Responses function calling, and the dependencies in `requirements.txt`. API calls may incur charges.
+- Steps 1 and 3 and Step 4's **lexical-only** mode work without any API key, network, or model billing. Step 2 and Step 4's vector/hybrid features need an OpenAI API key in the project-root `.env`, plus access to the relevant models. API calls may incur charges and embeddings send technical-document text to OpenAI.
 
 Commands below run from the `equipops-ai` project root, with `src` and `tests` created as shown. The `data/` directory is generated automatically.
 
@@ -315,6 +334,68 @@ from equipops_documents import (
 
 `iter_blocks()` returns records such as `DOC-...#page:4` for PDF text or `DOC-...#table:1:row:2` for DOCX tables. These are **source locators**, not embeddings or proof of an AI answer. The catalog stores extracted text and filenames locally, so it must be protected according to your organization's data-handling requirements. This is a single-user local prototype; concurrent catalog writers are not yet supported.
 
+## Search and retrieve technical-document passages
+
+Step 4 indexes manuals already imported with the Step 3 document command. It does not search the original files on disk or automatically import new files. Import at least one manual first, using the existing Step 3 `ingest` command described above. Use the existing `equipops-ai/.env` for credentials, not PowerShell key assignments:
+
+```dotenv
+OPENAI_API_KEY=your_actual_api_key
+# Optional: OPENAI_EMBEDDING_MODEL=text-embedding-3-small
+```
+
+The same `.env` file also configures the Step 2 assistant. Never commit credentials or document data. An `OPENAI_EMBEDDING_MODEL` override must match the model used to build the index; changing it later requires `index --rebuild`. The default OpenAI embedding model is independent of the Step 2 response-generation model.
+
+From the project root, install the maintained dependencies and build the full embedding index:
+
+```powershell
+python -m pip install -r requirements.txt
+python src/equipops_search.py index
+python src/equipops_search.py status
+```
+
+`index` reads only the validated document catalog and calls the embeddings provider for missing passage vectors. Re-running it without content changes reuses stored embeddings. Then search real, previously imported manual passages:
+
+```powershell
+python src/equipops_search.py search "How do I inspect hydraulic hoses?"
+python src/equipops_search.py search "battery voltage inspection" --mode semantic
+python src/equipops_search.py search "hydraulic leak" --mode hybrid --asset EX-101 --limit 5
+```
+
+The default search mode is **hybrid**. Outputs are JSON containing ranked passages and real source references. Results are search matches, not generated advice; use an actual imported manual to determine what content can be retrieved. An asset filter requires that the manual was linked to that equipment ID during Step 3 ingestion.
+
+To exercise retrieval **without sending any data to a model provider**, build and search an offline lexical index:
+
+```powershell
+python src/equipops_search.py index --lexical-only
+python src/equipops_search.py search "maintenance inspection" --mode lexical
+python src/equipops_search.py status
+```
+
+After lexical indexing, running `index` without `--lexical-only` generates embeddings for any missing vectors. Semantic or hybrid searches reject a partially embedded index rather than silently behaving like lexical search. Whenever manuals are imported, revised, relinked, or deleted in Step 3, rerun `index` before the next search. For an intentional embedding-model or chunk-window change, rebuild the index:
+
+```powershell
+python src/equipops_search.py index --rebuild --chunk-chars 1200 --overlap-chars 180
+```
+
+Window sizes are **characters, not tokens**. The default window is 1,000 characters with about 160 characters of overlap, bounded by source-block boundaries and word breaks. Neither indexing nor search calls Step 2's LLM. Embedding calls require working network access and may incur usage charges. The local search index stores extracted text, document names, equipment IDs, and vectors, so treat it as sensitive operational data.
+
+### Retrieval service interface
+
+The Step 5 grounded RAG service will reuse the existing functions without reimplementing document extraction, ranking, or asset filters:
+
+```python
+from equipops_search import sync_index, index_status, search_documents, OpenAIEmbedder
+
+# Search already-indexed, unchanged documents; uses project-root .env.
+results = search_documents("hydraulic hose inspection", mode="hybrid")
+
+# Each result carries exact passage text, source reference, and offsets.
+for result in results:
+    print(result["reference"], result["start_offset"], result["end_offset"])
+```
+
+To call these functions without external API access, use `mode="lexical"`; to index locally, call `sync_index(embedder=None)`. `sync_index(embedder=OpenAIEmbedder())` adds semantic vectors. The service returns retrieved passages only and deliberately does not pass untrusted manual text to the Step 2 assistant yet. That model integration is the distinct substantive Step 5 deliverable.
+
 ## Domain interfaces
 
 Other project components will import these stable application functions from `equipops_core.py`:
@@ -354,4 +435,4 @@ Run the entire repository test suite from the project root:
 python -m unittest discover -s tests -v
 ```
 
-Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source-locator integrity, deduplication, revision tracking, verified equipment associations, CLI actions, malformed inputs, and persistence. All project dependencies should be installed from `requirements.txt` before running the consolidated suite.
+Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source locators, deduplication, revision tracking, equipment links, malformed inputs, and persistence. Step 4 tests exercise real Step 3 ingestion through SQLite FTS5, PDF page references, DOCX table references, semantic and hybrid rankings with deterministic mock embeddings, incremental sync, stale-index checks, provider failures, and `.env` loading. No live API access is required for the offline suite. Install project dependencies from `requirements.txt` before running it.
