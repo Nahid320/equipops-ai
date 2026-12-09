@@ -1,0 +1,8 @@
+# EquipOps AI dependencies through Step 3/24.
+# Step 1 equipment operations use the Python standard library.
+# Step 2: OpenAI Responses assistant, project-root .env configuration.
+openai>=3.0.0,<4.0.0
+python-dotenv>=1.0.0,<2.0.0
+# Step 3: text-based PDF and Microsoft Word DOCX ingestion.
+pypdf>=5.9.0,<8.0.0
+python-docx>=1.2.0,<2.0.0

@@ -6,7 +6,7 @@ EquipOps AI is a single, integrated engineering project for managing constructio
 
 **Product outcome:** A fleet operator can register equipment, manage availability and reservations, import and analyze operational data, consult technical documents with traceable citations, use AI tools for authorized tasks, and view the results in one application. The final system will share a common data model across the command line, web UI, API, and AI tools.
 
-The current release includes the **working equipment operations core (Step 1)** and a **read-only, tool-connected LLM assistant (Step 2)**. The remaining milestones are an implementation plan, not claims of existing functionality.
+The current release includes the **working equipment operations core (Step 1)**, a **read-only, tool-connected LLM assistant (Step 2)**, and **persistent technical-document ingestion connected to existing equipment IDs (Step 3)**. The remaining milestones are an implementation plan, not claims of existing functionality.
 
 ## Architecture and integration principles
 
@@ -35,7 +35,7 @@ The equipment domain is implemented first and remains the authoritative source f
 |---|---|---|
 | 1 | Equipment operations core | Validated fleet inventory, rental reservations, availability, maintenance status, persistent local state, and CLI |
 | 2 | LLM-assisted operations | OpenAI-backed assistant connected to existing domain functions and structured responses |
-| 3 | Technical document ingestion | Local TXT, PDF, and DOCX extraction with source metadata and text validation |
+| 3 | Technical document ingestion | Local TXT, PDF, and DOCX extraction, content validation, verified equipment links, source locators, deduplication, and persistent document catalog |
 | 4 | Persistent semantic and hybrid search | Chunking, embedding index, lexical retrieval, cross-document ranking, and incremental updates |
 | 5 | Grounded RAG service | Document-based Q&A with citation references, insufficient-evidence behavior, and retrieval controls |
 | 6 | Transactional database layer | SQLite schema, migrations, repository interface, and migration from initial JSON state |
@@ -94,6 +94,22 @@ The application returns machine-readable JSON containing the model's answer, eac
 
 **Safety and trust boundaries:** The model cannot alter rental bookings, maintenance statuses, inventory records, or files. Strict function schemas are accompanied by local argument checks and explicit tool routing. Bad date ranges and unavailable assets are rejected by the existing domain logic, not by the model's judgment. The assistant's prose can still be wrong, even when tools provide correct calculations; inspect `tool_calls` when accuracy matters. User prompts, equipment names, and returned tool data are sent to the model provider. Booking customer names are deliberately omitted from the tool output. Do not paste sensitive material into questions without appropriate approval.
 
+**Step 3: Technical Document Ingestion**
+
+The document module `src/equipops_documents.py` extends the existing fleet application with a persistent, local technical-manual catalog. It does not modify Step 1 fleet state or send documents to the Step 2 model. Technical manuals may be cataloged without an equipment association or **linked to an equipment ID verified against Step 1's real asset store**.
+
+Core capabilities:
+
+- **Ingest TXT, PDF, and DOCX:** Supports UTF-8/UTF-16-with-BOM text, text-based PDFs (with page numbers), Word paragraphs and table rows (in document order), including directory and recursive batch import.
+- **Preserve source references:** Every extracted block carries a stable document ID and a `page:N`, `paragraph:N`, `table:N:row:N`, or `lines:N-N` locator. The public `iter_blocks()` interface exposes `document_id`, `reference`, equipment associations, and the extracted text for the search and RAG milestones.
+- **Enforce equipment integrity:** Associating a manual with `EX-101` first confirms `EX-101` exists in the Step 1 equipment store. Catalog changes never create or update equipment or bookings.
+- **Persist and validate:** Catalog metadata lives in `data/documents/catalog.json`; extracted text lives in `data/documents/blocks/`. Writes are atomic; document blobs are integrity-checked when loaded. Original PDFs or DOCX files are not copied into the catalog.
+- **Handle updates and duplicates:** SHA-256 content IDs deduplicate identical bytes from different paths. Reimporting an unchanged file is idempotent; importing a changed source replaces that source's reference to the old revision. Other sources sharing an earlier revision remain intact.
+- **Operate the catalog:** List documents, filter by equipment ID, inspect text excerpts, view summary statistics, and remove a document and its stored text.
+- **Fail safely on problematic inputs:** Rejects unreadable files, corrupt or unsupported formats, insufficient text, invalid asset IDs, oversized files, excessive PDF pages, encrypted PDFs, and oversized compressed DOCX archives. Batch ingestion reports per-file errors rather than discarding successful imports.
+
+**Extraction limitations:** This stage processes text that can be extracted directly; scanned or image-only PDF pages require a later OCR workflow. Source text may be incomplete or reordered in complex PDF layouts, Word headers/footers and nested objects are not comprehensively extracted, and no maintenance instruction is independently validated. Ingested text is untrusted and remains local. Step 4 introduces chunking and semantic/hybrid retrieval; Step 5 introduces document-grounded assistant answers and citation verification. The Step 2 assistant **cannot yet answer questions from ingested manuals**. This separation prevents implying nonexistent RAG functionality.
+
 ### Project structure
 
 ```text
@@ -104,21 +120,26 @@ equipops-ai/
 ├── .gitignore
 ├── src/
 │   ├── equipops_core.py
-│   └── equipops_assistant.py
+│   ├── equipops_assistant.py
+│   └── equipops_documents.py
 ├── tests/
 │   ├── test_equipops_core.py
-│   └── test_equipops_assistant.py
-└── data/                    # Created by the CLI, not a source file
-    └── equipops.json        # Local business and customer data
+│   ├── test_equipops_assistant.py
+│   └── test_equipops_documents.py
+└── data/                    # Created at runtime, excluded from Git
+    ├── equipops.json        # Local business and customer data
+    └── documents/
+        ├── catalog.json     # Document metadata and asset associations
+        └── blocks/          # Extracted text with source locators
 ```
 
-Local state files may contain customer names and should not be committed to a public repository. Later milestones introduce database persistence, explicit security controls, and deployable configuration.
+Local equipment state and extracted documents may contain private customer or operational information. The existing `.gitignore` excludes the entire `data/` directory, as well as `.env` and virtual environments. Later milestones introduce database persistence, explicit security controls, and deployable configuration.
 
 ## Requirements
 
-- Python 3.11 or later. Step 1 uses only the Python standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`, declared in `requirements.txt`.
+- Python 3.11 or later. Step 1 uses the Python standard library; Step 2 uses the OpenAI Python SDK and `python-dotenv`; Step 3 uses `pypdf` and `python-docx`. All external dependencies are declared in `requirements.txt`.
 - Windows PowerShell, macOS terminal, or Linux shell.
-- Step 1 requires no API key. Step 2 requires an OpenAI API key, access to a model supporting Responses function calling, and the dependencies in `requirements.txt`. API calls may incur charges.
+- Steps 1 and 3 work without any API key, network, or model billing. Step 2 requires an OpenAI API key in the project-root `.env`, access to a model supporting Responses function calling, and the dependencies in `requirements.txt`. API calls may incur charges.
 
 Commands below run from the `equipops-ai` project root, with `src` and `tests` created as shown. The `data/` directory is generated automatically.
 
@@ -236,6 +257,64 @@ Actual output contains additional tool-result fields, and usage depends on the A
 
 Official API references: [Responses API](https://developers.openai.com/api/reference/responses/overview) and [function calling](https://developers.openai.com/api/docs/guides/function-calling).
 
+## Ingest and manage technical documents
+
+Run these commands from the `equipops-ai` project root after installing the updated `requirements.txt`. Ingestion works entirely offline and **does not need an API key**. It stores extracted text under the Git-ignored `data/documents/` directory.
+
+Import an existing text-based PDF, DOCX, or TXT manual. Replace `path/to/manual.pdf` with a **real file path** on your computer:
+
+```powershell
+python src/equipops_documents.py ingest "path/to/manual.pdf"
+```
+
+Attach a manual to an equipment asset **already present in Step 1** (the demo fleet contains `EX-101`):
+
+```powershell
+python src/equipops_documents.py ingest "path/to/manual.pdf" --asset EX-101
+```
+
+Import every supported document in a folder (including subfolders) and associate them with the same equipment:
+
+```powershell
+python src/equipops_documents.py ingest "path/to/manuals" --recursive --asset EX-101
+```
+
+To verify the feature even without a manual, create an explicitly fictional TXT fixture in the ignored `data/` directory:
+
+```powershell
+New-Item -ItemType Directory -Force data/manuals | Out-Null
+"Example equipment maintenance note. Inspect hoses for visible leaks and refer safety concerns to qualified technicians." | Set-Content -Encoding utf8 data/manuals/example.txt
+python src/equipops_documents.py ingest data/manuals/example.txt --asset EX-101
+```
+
+The last command requires Step 1 to have been initialized with the fictional demo fleet (`python src/equipops_core.py init --demo`) or a real asset with ID `EX-101` to have been registered. Do not rerun initialization if your existing `data/equipops.json` already exists.
+
+Browse the ingested catalog and examine its source locations:
+
+```powershell
+python src/equipops_documents.py list
+python src/equipops_documents.py list --asset EX-101
+python src/equipops_documents.py stats
+python src/equipops_documents.py inspect YOUR_DOCUMENT_ID
+```
+
+For `inspect`, replace `YOUR_DOCUMENT_ID` with the actual `DOC-...` identifier printed by `ingest` or `list`. To permanently remove a document's extracted content, use the `remove` subcommand with the real `DOC-...` identifier after reviewing the catalog. This does not delete the original manual file or change equipment records.
+
+All document commands also support `--store <directory>` to isolate their catalog and `--data <fleet-json-path>` to select a separate Step 1 equipment store. Put these options **before** the subcommand, as with the Step 1 CLI.
+
+### Document service interface
+
+The Python service functions are reusable by upcoming retrieval, API, and UI layers:
+
+```python
+from equipops_documents import (
+    ingest_file, list_documents, get_document,
+    load_blocks, iter_blocks, document_stats, remove_document,
+)
+```
+
+`iter_blocks()` returns records such as `DOC-...#page:4` for PDF text or `DOC-...#table:1:row:2` for DOCX tables. These are **source locators**, not embeddings or proof of an AI answer. The catalog stores extracted text and filenames locally, so it must be protected according to your organization's data-handling requirements. This is a single-user local prototype; concurrent catalog writers are not yet supported.
+
 ## Domain interfaces
 
 Other project components will import these stable application functions from `equipops_core.py`:
@@ -275,4 +354,4 @@ Run the entire repository test suite from the project root:
 python -m unittest discover -s tests -v
 ```
 
-Tests use isolated temporary data stores and mocked API responses. They do not require an API key, the OpenAI SDK, or network access. Step 2 tests exercise real Step 1 business functions, tool routing, call-budget enforcement, data minimization, and JSON output. Subsequent milestones extend the same consolidated command.
+Tests use isolated temporary data stores and mocked API responses. They do not require an API key, live OpenAI API connection, or network access. Step 2 tests exercise real Step 1 business functions and tool safety. Step 3 tests cover PDF, DOCX, and TXT extraction, source-locator integrity, deduplication, revision tracking, verified equipment associations, CLI actions, malformed inputs, and persistence. All project dependencies should be installed from `requirements.txt` before running the consolidated suite.
