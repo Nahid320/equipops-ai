@@ -39,3 +39,7 @@ openai-agents>=0.27.0,<0.28.0
 
 # Step 15: validated JPEG/PNG/WebP image preprocessing and metadata removal.
 Pillow>=11.0.0,<13.0.0
+
+# Step 16: technician voice transcription and structured note extraction use the
+# existing openai and python-dotenv packages; standard-library wave/sqlite3.
+# No new third-party package is required.
