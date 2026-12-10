@@ -11,16 +11,25 @@ import os
 from pathlib import Path
 from typing import Any
 
-from equipops_agent import (AgentError, DEFAULT_MODEL as OPENAI_DEFAULT_MODEL,
-                           INSTRUCTIONS, MAX_TEXT, MAX_TOOL_RESPONSE_CHARS,
-                           MAX_TOOLS, TOOLS, _args, _require_text,
-                           ask as openai_agent_ask, run_tool)
-from equipops_database import DEFAULT_DB_PATH, DatabaseError, load_database_state
+from equipops_agent import DEFAULT_MODEL as OPENAI_DEFAULT_MODEL
+from equipops_agent import (
+    INSTRUCTIONS,
+    MAX_TEXT,
+    MAX_TOOL_RESPONSE_CHARS,
+    MAX_TOOLS,
+    TOOLS,
+    AgentError,
+    _args,
+    _require_text,
+    run_tool,
+)
+from equipops_agent import ask as openai_agent_ask
 from equipops_analytics import AnalyticsError
+from equipops_core import EquipOpsError
+from equipops_database import DEFAULT_DB_PATH, DatabaseError, load_database_state
+from equipops_documents import DEFAULT_STORE
 from equipops_maintenance import MaintenanceError
 from equipops_rag import RAGError
-from equipops_core import EquipOpsError
-from equipops_documents import DEFAULT_STORE
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CLAUDE_MODEL = 'claude-sonnet-5'
