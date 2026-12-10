@@ -17,6 +17,10 @@
     "uvicorn",
     "httpx",
     "HTTPX",
-    "embedder"
+    "embedder",
+    "multimodal",
+    "venv",
+    "Takeuchi",
+    "urlopen"
   ]
 }
