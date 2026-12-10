@@ -1,4 +1,4 @@
-# EquipOps AI dependencies through Step 19/24.
+# EquipOps AI dependencies through Step 21/24.
 # Step 1 equipment operations use the Python standard library.
 # Step 2: OpenAI Responses assistant, project-root .env configuration.
 openai>=3.0.0,<4.0.0
@@ -59,3 +59,6 @@ python-multipart>=0.0.18,<1.0.0
 
 # Step 20: API auth and rate controls reuse existing FastAPI, python-dotenv, and HTTPX.
 # No third-party additions; tokens are configured in the ignored project-root .env.
+
+# Step 21: local HTTP metrics, bounded structured JSON logs, readiness diagnostics.
+# Uses existing FastAPI and Python standard library; no added third-party packages.
