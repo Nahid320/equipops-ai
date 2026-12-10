@@ -56,3 +56,6 @@ fastapi>=0.115.0,<1.0.0
 uvicorn>=0.34.0,<1.0.0
 httpx>=0.27.0,<1.0.0
 python-multipart>=0.0.18,<1.0.0
+
+# Step 20: API auth and rate controls reuse existing FastAPI, python-dotenv, and HTTPX.
+# No third-party additions; tokens are configured in the ignored project-root .env.
