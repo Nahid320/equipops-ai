@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+data/
+.venv/
+venv/
+.git/
+tests/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.streamlit/secrets.toml
