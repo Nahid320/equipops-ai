@@ -1,7 +1,9 @@
 .env
 .env.*
 !.env.example
+.caddy/
 data/
+manuals/
 .venv/
 venv/
 .git/

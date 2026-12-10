@@ -68,3 +68,6 @@ python-multipart>=0.0.18,<1.0.0
 
 # Step 22 uses external Docker tooling; Step 23 CI/CD uses GitHub Actions and
 # Python standard library locally. No new runtime Python dependencies.
+
+# Step 24: deployment checks and SQLite backup use only the Python standard library.
+# Caddy and Docker Compose run on the Linux host; no Python dependencies added.

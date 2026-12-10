@@ -1,0 +1,30 @@
+# Overlay for ONE publicly accessible Linux VM. Use with compose.yaml.
+# Local-only bindings on 8000/8501 are retained; Caddy is the only public ingress.
+# Versioned images are produced by Step 23's GHCR release pipeline.
+services:
+  api:
+    image: ghcr.io/nahid320/equipops-ai-api:${EQUIPOPS_IMAGE_TAG:?Set EQUIPOPS_IMAGE_TAG in project .env}
+  dashboard:
+    image: ghcr.io/nahid320/equipops-ai-dashboard:${EQUIPOPS_IMAGE_TAG:?Set EQUIPOPS_IMAGE_TAG in project .env}
+  gateway:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - dashboard
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./.caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - internal
+volumes:
+  caddy_data:
+  caddy_config:
