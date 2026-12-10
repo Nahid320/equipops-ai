@@ -6,22 +6,21 @@ images and the Step 22 local-persistence design on a single Linux host.
 from __future__ import annotations
 
 import argparse
-import getpass
 import base64
+import getpass
 import json
 import re
 import sqlite3
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = 'ghcr.io/nahid320/equipops-ai'
-DOM_RE = re.compile(r'(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$', re.I)
+DOM_RE = re.compile(r'(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$', re.IGNORECASE)
 TAG_RE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z')
 HASH_RE = re.compile(r'\$2[aby]\$\d\d\$[./A-Za-z0-9]{53}\Z')
 USER_RE = re.compile(r'[A-Za-z][A-Za-z0-9_-]{2,40}\Z')
@@ -145,7 +144,7 @@ def probe(url: str, *, username: str | None = None, password: str | None = None,
         return Result('https', False, 'HTTPS URL required')
     request = urllib.request.Request(url, method='GET')
     if username is not None and password is not None:
-        token = base64.b64encode(f'{username}:{password}'.encode('utf-8')).decode('ascii')
+        token = base64.b64encode(f'{username}:{password}'.encode()).decode('ascii')
         request.add_header('Authorization', f'Basic {token}')
     call = opener if opener is not None else urllib.request.urlopen
     try:

@@ -131,7 +131,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_missing_db_checked_before_model_call(self):
         fake = FakeClaude(cl_final())
-        with self.assertRaises(Exception):
+        with self.assertRaises(p.DatabaseError):
             p.ask('summary', provider='anthropic', client=fake, db_path=Path(self.temp.name) / 'missing.sqlite3')
         self.assertEqual(fake.requests, [])
 
