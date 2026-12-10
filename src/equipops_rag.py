@@ -30,6 +30,10 @@ class RAGError(ValueError):
     """Invalid configuration, unsupported model response, or search failure."""
 
 
+class EvidenceValidationError(RAGError):
+    """Generated claims could not be validated against retrieved source text."""
+
+
 OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "json_schema",
     "name": "equipops_grounded_answer",
@@ -114,24 +118,24 @@ def _prepare(passages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str]
 
 def _check_claims(payload: Any, sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not isinstance(payload, dict) or set(payload) != {"abstain", "claims"}:
-        raise RAGError("Model response is missing the expected answer schema.")
+        raise EvidenceValidationError("Model response is missing the expected answer schema.")
     if type(payload["abstain"]) is not bool or not isinstance(payload["claims"], list):
-        raise RAGError("Model response has invalid abstention or claim fields.")
+        raise EvidenceValidationError("Model response has invalid abstention or claim fields.")
     claims = payload["claims"]
     if len(claims) > MAX_CLAIMS or (payload["abstain"] and claims) or (not payload["abstain"] and not claims):
-        raise RAGError("Model response has inconsistent abstention and claims.")
+        raise EvidenceValidationError("Model response has inconsistent abstention and claims.")
     lookup = {s["id"]: s for s in sources}
     checked = []
     for claim in claims:
         if not isinstance(claim, dict) or set(claim) != {"statement", "source_id", "evidence_quote"}:
-            raise RAGError("A model claim is malformed.")
+            raise EvidenceValidationError("A model claim is malformed.")
         statement, sid, quote = claim["statement"], claim["source_id"], claim["evidence_quote"]
         if (not isinstance(statement, str) or not 1 <= len(statement.strip()) <= 500
                 or not isinstance(sid, str) or sid not in lookup
                 or not isinstance(quote, str) or not 12 <= len(quote.strip()) <= MAX_QUOTE_CHARS):
-            raise RAGError("Claim, citation, or evidence excerpt is invalid.")
+            raise EvidenceValidationError("Claim, citation, or evidence excerpt is invalid.")
         if _normalize(quote) not in _normalize(lookup[sid]["text"]):
-            raise RAGError(f"Evidence for {sid} was not found in the cited passage; no answer returned.")
+            raise EvidenceValidationError(f"Evidence for {sid} was not found in the cited passage; no answer returned.")
         checked.append({"statement": statement.strip(), "source_id": sid,
                         "evidence_quote": quote.strip(),
                         "reference": lookup[sid]["reference"]})
