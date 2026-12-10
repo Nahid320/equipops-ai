@@ -1,4 +1,4 @@
-# EquipOps AI dependencies through Step 17/24.
+# EquipOps AI dependencies through Step 19/24.
 # Step 1 equipment operations use the Python standard library.
 # Step 2: OpenAI Responses assistant, project-root .env configuration.
 openai>=3.0.0,<4.0.0
@@ -50,3 +50,9 @@ Pillow>=11.0.0,<13.0.0
 
 # Step 18: interactive local Streamlit UI over existing fleet, analytics, manuals and AI services.
 streamlit>=1.50.0,<2.0.0
+
+# Step 19: localhost-only FastAPI routes, ASGI server and multipart file uploads.
+fastapi>=0.115.0,<1.0.0
+uvicorn>=0.34.0,<1.0.0
+httpx>=0.27.0,<1.0.0
+python-multipart>=0.0.18,<1.0.0
