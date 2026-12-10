@@ -47,3 +47,6 @@ Pillow>=11.0.0,<13.0.0
 # Step 17: cross-modal sessions and opt-in memory use existing openai,
 # python-dotenv, Pillow (via Step 15), and standard-library SQLite.
 # No new third-party dependencies are introduced.
+
+# Step 18: interactive local Streamlit UI over existing fleet, analytics, manuals and AI services.
+streamlit>=1.50.0,<2.0.0
