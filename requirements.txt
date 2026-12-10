@@ -1,4 +1,4 @@
-# EquipOps AI dependencies through Step 21/24.
+# EquipOps AI dependencies through Step 23/24.
 # Step 1 equipment operations use the Python standard library.
 # Step 2: OpenAI Responses assistant, project-root .env configuration.
 openai>=3.0.0,<4.0.0
@@ -65,3 +65,6 @@ python-multipart>=0.0.18,<1.0.0
 
 # Step 22: Docker runtime and Compose use only the existing application packages.
 # Python dependencies are unchanged; Docker Engine / Compose are host tools.
+
+# Step 22 uses external Docker tooling; Step 23 CI/CD uses GitHub Actions and
+# Python standard library locally. No new runtime Python dependencies.

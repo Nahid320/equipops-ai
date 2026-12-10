@@ -1139,6 +1139,26 @@ Open **http://127.0.0.1:8501** for the local Streamlit UI and use **http://127.0
 
 **Validation and limitations:** The offline tests check packaging files, explicit local-only bindings, omission of secrets, non-root execution, read-only credentials and persistent mounts, CLI reporting, and simulated health probes. `preflight` verifies project contracts and optionally runs `docker compose config --quiet`; `smoke` probes the running services at fixed loopback addresses. This is **not equivalent to successfully building or launching a Docker image**. Docker Engine/Compose and container execution were not available for independent verification in the artifact environment. The host's actual Docker and package versions determine whether a real image build succeeds. Step 23 adds CI checks and image builds, and Step 24 handles cloud rollout and end-to-end deployment acceptance.
 
+**Step 23: Continuous Integration & Automated Image Delivery**
+
+Step 23 adds `.github/workflows/ci-cd.yml`, `src/equipops_ci.py`, and `tests/test_equipops_ci.py`. It builds on the **actual Step 22 Dockerfile `api` and `dashboard` targets** and the existing monitored FastAPI and Streamlit apps. No separate business services are introduced.
+
+**Automated quality gates.** Pull requests and pushes to `main` run the entire offline `unittest` suite on Linux Python 3.13 and Windows Python 3.14, check the packaging/secret-exclusion contract, audit dependencies via `pip-audit`, validate the Docker Compose model, and build both Docker targets. The Python tests and package/image builds are separate gates. Framework-dependent skips are not passes; if a required package is installed, those tests should execute. No model provider keys are supplied to CI, so these checks do not make paid OpenAI or Anthropic calls.
+
+**Security and secrets.** The preflight rejects a missing `.dockerignore` or `.gitignore`, checks that `.env`, `data/` and `.venv/` are excluded, and uses `git ls-files` to reject these paths if they are already tracked. Docker image checks ensure that `/app/.env` has not been baked into either image. Developer API keys and production access tokens stay in the untracked local `.env` and are not needed by CI. GitHub's ephemeral `GITHUB_TOKEN` is used **only by the publishing job** for GHCR. A successful dependency-audit is not a guarantee of zero vulnerabilities.
+
+**Release pipeline.** Only a pushed Git tag matching `v*.*.*` triggers image publication, and only after every test, vulnerability audit and Docker build job succeeds. The workflow publishes separate version-tagged containers to `ghcr.io/nahid320/equipops-ai-api:<version>` and `ghcr.io/nahid320/equipops-ai-dashboard:<version>` using GitHub Container Registry. It does **not** run a cloud deployment, expose unauthenticated Streamlit, or publish `.env` or SQLite data. Cloud deployment, protected ingress, and full end-to-end acceptance remain explicitly assigned to **Step 24**.
+
+From a PowerShell terminal in the project root, check the deployment contract before committing:
+
+```powershell
+python src/equipops_ci.py check
+```
+
+After committing and pushing `.github/workflows/ci-cd.yml`, inspect the repository's **Actions** tab and confirm that all required jobs succeeded. Do not create a release tag while checks fail. To initiate a versioned image release **after the pipeline passes**, create and push an annotated semantic version tag using your existing Git workflow (for example `v1.0.0`, if this is the chosen release version). Image publication does not mean cloud deployment or end-to-end success.
+
+**Local verification limits.** The Step 23 Python tests validate the preflight and release-image contract without Docker or network calls. Only GitHub Actions can verify the hosted workflow, vulnerability-audit results, image build/push permissions, and actual GHCR publication. A future successful workflow run provides those results, not this README alone. Dependency requirements are carried forward unchanged: GitHub Actions and Docker are CI infrastructure rather than new runtime Python imports.
+
 ## Automated tests
 
 Run the entire repository test suite from the project root:
